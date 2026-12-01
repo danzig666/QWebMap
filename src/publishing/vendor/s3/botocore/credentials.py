@@ -844,7 +844,7 @@ class BaseAssumeRoleCredentialFetcher(CachedCredentialFetcher):
             args['Policy'] = json.loads(args['Policy'])
 
         args = json.dumps(args, sort_keys=True)
-        argument_hash = sha1(args.encode('utf-8')).hexdigest()
+        argument_hash = sha1(args.encode('utf-8'), usedforsecurity=False).hexdigest()
         return self._make_file_safe(argument_hash)
 
     def _add_account_id_to_response(self, response):
@@ -2296,7 +2296,7 @@ class SSOCredentialFetcher(CachedCredentialFetcher):
         # pass separators resulting in non-minified JSON. In the long term,
         # all fetchers should use the below caching scheme.
         args = json.dumps(args, sort_keys=True, separators=(',', ':'))
-        argument_hash = sha1(args.encode('utf-8')).hexdigest()
+        argument_hash = sha1(args.encode('utf-8'), usedforsecurity=False).hexdigest()
         return self._make_file_safe(argument_hash)
 
     def _parse_timestamp(self, timestamp_ms):

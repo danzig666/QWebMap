@@ -3403,7 +3403,7 @@ class SSOTokenLoader:
         input_str = start_url
         if session_name is not None:
             input_str = session_name
-        return hashlib.sha1(input_str.encode('utf-8')).hexdigest()
+        return hashlib.sha1(input_str.encode('utf-8'), usedforsecurity=False).hexdigest()
 
     def save_token(self, start_url, token, session_name=None):
         cache_key = self._generate_cache_key(start_url, session_name)
