@@ -109,7 +109,8 @@ What carries over:
   positions (their callouts as straight leaders to the label's anchor, reported), callouts of
   point labels (simple, Manhattan, curved and balloon, as QGIS draws them), and an option to
   label every feature. HTML-formatted labels (each part keeps its colour, bold, italic, font
-  family and size, up to 16 parts); QGIS type case (also data-defined); *Force point inside
+  family and size, up to 256 parts; parts on a background colour - route numbers, "badges" - are
+  drawn by QGIS as images in the line of text); QGIS type case (also data-defined); *Force point inside
   polygon*; point symbols with *Features act as obstacles* keep other labels off them; QGIS 4's
   *split label text lines over parts*, curved labels with *characters at vertices* (drawn even where
   they collide, where QGIS drops the label) and stretched character and word spacing (in the QWebMap
@@ -191,8 +192,10 @@ generated table of every symbol layer type's strategy and limits is in
   and an offset turned with the label are not reproduced (reported). Not drawn at all (reported):
   the shadows of point labels placed *around point* or *cartographic* (several candidate
   positions), the shadow of a label's background shape, and shadows sized in map units.
-- **HTML labels:** background colours of text parts are not drawn, and a label with more than 16
-  differently formatted parts draws the rest of its text in the 16th part's format (reported).
+- **HTML labels:** a label with more than 256 differently formatted parts draws the rest of its
+  text in the last part's format; badges (parts on a background colour) of a label whose size
+  changes with the zoom keep one size, and the OpenLayers viewer draws them without their
+  background (reported).
 - **Heatmaps:** the colours can scale differently from QGIS unless the renderer has a fixed
   maximum value (reported).
 - **Point clusters and point displacement:** grouped with QGIS's method, but QGIS groups only the
@@ -673,7 +676,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.61.4**. Newest first:
+This README describes QWebMap **4.62.0**. Newest first:
+
+**4.62.0** — badges in HTML labels (parts on a background colour drawn as in QGIS), up to 256 label parts; a finer tile grid for maps to zoom 18+; HTML line breaks and px sizes as QGIS 3.44+ draws them.
 
 **4.61.4** — QGIS 4.4 fixes (the Publish window opens; one-point and one-line maps export; ESRI:102113), tested on QGIS 4.4.0; passes the plugin portal's security check.
 

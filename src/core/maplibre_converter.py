@@ -3536,7 +3536,7 @@ class QgisMapLibreStyleExporter:
         found = self._html_run_values(source_layer)
         if found is None:
             return
-        colors, keys, flags = found
+        colors, keys, flags, used, badges = found
         fonts = None
         if keys:
             default = layout.get("text-font")
@@ -3559,21 +3559,73 @@ class QgisMapLibreStyleExporter:
                 # (a section's options are per feature, not per zoom)
                 rgba = text_format.color()
                 color = f"rgba({rgba.red()}, {rgba.green()}, {rgba.blue()}, {round(rgba.alphaF(), 3)})"
-        if color is not None or fonts:
-            layout["text-field"] = html_labels.format_expression(color, fonts)
-        if flags & html_labels.FLAG_BACKGROUND:
+        drawn = None
+        if badges and getattr(self, "viewer", 0) == 0:  # (the OpenLayers viewer draws no images in a text)
+            # MapLibre draws images in a text at their own size: the badges
+            # at the label's text-size (a size changing with the zoom: at the
+            # reference zoom, reported).
+            size = layout.get("text-size", 16)
+            if not isinstance(size, (int, float)):
+                try:
+                    size = ex.evaluate_zoom_curve(size, self.context.reference_zoom)
+                    self.context.report(
+                        "Q2VT_LABEL_APPROXIMATE",
+                        "HTML label badges of a label whose size changes with the zoom: drawn "
+                        f"at its size at zoom {self.context.reference_zoom:g}.")
+                except (ex.ExpressionError, TypeError, IndexError, ValueError):
+                    size = None
+            if size:
+                drawn = self._badge_images(text_format, badges, float(size))
+        badge_scale = None
+        layout["text-field"] = html_labels.format_expression(
+            color, fonts, used, badges=set(drawn) if drawn else None, badge_scale=badge_scale)
+        if flags & html_labels.FLAG_BACKGROUND and not drawn:
             self.context.report(
                 "Q2VT_LABEL_APPROXIMATE",
-                "HTML label text with a background colour: drawn without the background.")
+                "HTML label text with a background colour: drawn without the background "
+                "(its badges could not be drawn: a label size in map units, or too many).")
         if flags & html_labels.FLAG_TRUNCATED:
             self.context.report(
                 "Q2VT_LABEL_APPROXIMATE",
                 f"HTML label with more than {html_labels.MAX_SECTIONS} differently formatted "
                 "pieces: the rest of its text takes the last piece's formatting.")
 
+    # Most distinct badges a layer's labels may have (each is an image in the
+    # sprite sheet): more and its labels are drawn without their backgrounds.
+    MAX_BADGES = 1500
+
+    def _badge_images(self, text_format, badges: Dict[int, List[str]],
+                      size_px: float) -> Optional[List[int]]:
+        """The sections whose badges are drawn (their images added to the
+        sprite sheet); None when any of them cannot be (the labels then keep
+        their text without backgrounds)."""
+        from .badge_images import render_badge  # pylint: disable=import-outside-toplevel
+        all_names = {name for names in badges.values() for name in names}
+        if len(all_names) > self.MAX_BADGES:
+            return None
+        images = {}
+        for name in all_names:
+            if name in self.pattern_images:
+                continue
+            parsed = html_labels.parse_badge(name)
+            if parsed is None:
+                return None
+            _style, run = parsed
+            try:
+                one = render_badge(text_format, run, 1.0, size_px)
+                two = render_badge(text_format, run, 2.0, size_px)
+            except Exception:  # noqa: BLE001 - not drawable here: plain text
+                return None
+            if one is None or two is None:
+                return None
+            images[name] = PatternImages(one, two)
+        self.pattern_images.update(images)
+        return sorted(badges)
+
     def _html_run_values(self, source_layer: str):
-        """(any run colour, distinct run font keys, OR of the label flags) of
-        an exported dataset; None when it cannot be read."""
+        """(any run colour, distinct run font keys, OR of the label flags,
+        sections its longest label uses, {section: badge names}) of an
+        exported dataset; None when it cannot be read."""
         from osgeo import ogr  # pylint: disable=import-outside-toplevel
         dataset = ogr.Open(join(self.utils_dir, f"{source_layer}.gpkg"))
         if dataset is None:
@@ -3614,7 +3666,26 @@ class QgisMapLibreStyleExporter:
             for value in query(f'SELECT DISTINCT "{html_labels.FLAGS_FIELD}" FROM "{table}" '
                                f'WHERE "{html_labels.FLAGS_FIELD}" IS NOT NULL'):
                 flags |= int(value or 0)
-        return colors, keys, flags
+        # Badges: {section: [badge names]} (runs on a background colour).
+        badges: Dict[int, List[str]] = {}
+        for index in sections:
+            field = html_labels.BADGE_FIELD.format(index)
+            if field in names:
+                found_names = [str(v) for v in query(
+                    f'SELECT DISTINCT "{field}" FROM "{table}" WHERE "{field}" IS NOT NULL '
+                    f'LIMIT {self.MAX_BADGES + 1}') if v]
+                if found_names:
+                    badges[index] = found_names
+        # The last section any label fills (an empty one is NULL or "").
+        text_fields = [html_labels.TEXT_FIELD.format(i) for i in sections]
+        used = 1
+        for index in range(len(text_fields) - 1, 0, -1):
+            if text_fields[index] in names and query(
+                    f'SELECT 1 FROM "{table}" WHERE "{text_fields[index]}" IS NOT NULL '
+                    f'AND "{text_fields[index]}" <> \'\' LIMIT 1'):
+                used = index + 1
+                break
+        return colors, keys, flags, used, badges
 
     @staticmethod
     def _html_run_font(text_format, key: str) -> Optional[str]:
@@ -7648,6 +7719,7 @@ class QgisMapLibreStyleExporter:
             GlyphGenerator(self.glyphs, 'q2vt_label', glyphs_dir).generate()
         else:
             del self.style["glyphs"]
+        covered_fill_edges(self.style["layers"])
         self._unique_layer_ids()
         rounded_style = self.round_numeric_values(self.style)
         # A layer MapLibre rejects takes the whole map with it: left out.
@@ -7695,3 +7767,59 @@ class QgisMapLibreStyleExporter:
 
 if __name__ == "__console__":
     exporter = QgisMapLibreStyleExporter(output_dir=QgsProcessingUtils.tempFolder(), utils_dir=None)
+
+
+def _opaque_colour(value) -> bool:
+    """A literal colour without transparency ("#rrggbb", "rgb(...)",
+    "rgba(..., 1)")."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip().lower()
+    if text.startswith("#"):
+        return len(text) in (4, 7) or (len(text) == 9 and text.endswith("ff"))
+    if text.startswith("rgba("):
+        try:
+            return float(text[5:-1].split(",")[3]) >= 1.0
+        except (IndexError, ValueError):
+            return False
+    return text.startswith("rgb(")
+
+
+def covered_fill_edges(layers: List[dict]) -> int:
+    """``fill-antialias`` off for a fill whose edges an opaque outline covers:
+    the next layer of its tile layer is a solid line over the same features
+    (same filter, zooms and visibility) at least 0.95 px wide (QGIS's
+    default 0.26 mm is 0.98 px), so the smoothed edge MapLibre draws in an
+    extra pass is never seen. Fewer draw calls, smoother panning on large
+    polygon maps. Returns how many fills changed."""
+    changed = 0
+    for index, fill in enumerate(layers):
+        if fill.get("type") != "fill":
+            continue
+        paint = fill.get("paint") or {}
+        if paint.get("fill-antialias") is False or "fill-outline-color" in paint or \
+                paint.get("fill-translate") not in (None, [0, 0]):
+            continue
+        line = next((other for other in layers[index + 1:]
+                     if other.get("source") == fill.get("source")
+                     and other.get("source-layer") == fill.get("source-layer")), None)
+        if line is None or line.get("type") != "line":
+            continue
+        if any(line.get(key) != fill.get(key) for key in ("filter", "minzoom", "maxzoom")) or \
+                (line.get("layout") or {}).get("visibility", "visible") != \
+                (fill.get("layout") or {}).get("visibility", "visible"):
+            continue
+        line_paint = line.get("paint") or {}
+        width = line_paint.get("line-width", 1)
+        if not isinstance(width, (int, float)) or width < 0.95:
+            continue
+        if not _opaque_colour(line_paint.get("line-color", "#000000")) or \
+                line_paint.get("line-opacity", 1) != 1:
+            continue
+        if any(line_paint.get(key) not in (None, 0, [0, 0]) for key in
+               ("line-offset", "line-translate", "line-gap-width", "line-blur")) or \
+                "line-dasharray" in line_paint or "line-pattern" in line_paint:
+            continue
+        fill.setdefault("paint", {})["fill-antialias"] = False
+        changed += 1
+    return changed

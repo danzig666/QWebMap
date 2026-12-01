@@ -33,6 +33,16 @@ TOP_SCALE = WEB_MERCATOR_TOP_SCALE
 # for metre CRSs only: QGIS's scale counts metres, not degrees or feet.
 MAP_UNITS_PER_MM_0 = WEB_MERCATOR_TOP_SCALE / 1000.0
 MAX_TILE_ZOOM = 22
+# From this last tile zoom on, tiles hold their geometry on a 8192-step grid
+# (GDAL's default 4096 below): the browser magnifies the last tiles up to
+# zoom 22, where a 4096-grid vertex steps 1-2 px (street and parcel maps).
+FINE_GRID_ZOOM = 18
+
+
+def tile_grid(max_zoom) -> int:
+    """MVT extent (grid steps per tile side) of an export whose last tile
+    zoom is ``max_zoom``."""
+    return 8192 if max_zoom is not None and int(max_zoom) >= FINE_GRID_ZOOM else 4096
 
 
 def configure(top_scale: float, map_units_per_mm_0: Optional[float] = None) -> None:

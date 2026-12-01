@@ -297,7 +297,12 @@ class GDALTilesGenerator:
         min_feature_px: float = 0.0,
         small_datasets: Optional[set] = None,
         merged: Optional[Dict[str, int]] = None,
+        tile_grid: int = 4096,
     ):
+        # MVT extent of the tiles: 4096 steps a tile side, 8192 for exports to
+        # zoom 18+ (fidelity.zoom.tile_grid; the exporter's simplification and
+        # line labels use the same).
+        self.tile_grid = int(tile_grid)
         # {QGIS layer id: zoom}: below it the layer's fills and outlines are
         # tiled from copies merged per tile (merge_per_tile).
         self.merged = {k: int(v) for k, v in (merged or {}).items()}
@@ -589,8 +594,8 @@ class GDALTilesGenerator:
     def _cpu_num(self) -> int:
         return max(1, int((cpu_count() or 1) * self.cpu_percent / 100))
 
-    # The MVT writer keeps geometry this far outside a tile (tile units, 4096
-    # a tile; 80 = 10 CSS px is its default).
+    # The MVT writer keeps geometry this far outside a tile (tile units of a
+    # 4096 grid; 80 = 10 CSS px is its default): scaled with the grid.
     _MIN_BUFFER, _MAX_BUFFER = 80, 1024
 
     def _buffer(self, members: Optional[List[QgsVectorLayer]] = None) -> int:
@@ -626,8 +631,10 @@ class GDALTilesGenerator:
                 continue  # feature-dependent: unknown
             width, gap, offset = (float(v) for v in values)
             widest = max(widest, (width + 2 * gap + abs(offset) + shift) / magnify)
-        units = math.ceil(widest * 8) + 8  # 8 tile units a CSS px (512 px tiles)
-        return max(self._MIN_BUFFER, min(self._MAX_BUFFER, units))
+        per_px = getattr(self, "tile_grid", 4096) / 512.0  # tile units a CSS px (512 px tiles)
+        units = math.ceil(widest * per_px) + per_px
+        ratio = per_px / 8.0
+        return int(max(self._MIN_BUFFER * ratio, min(self._MAX_BUFFER * ratio, units)))
 
     @staticmethod
     def _translate_px(translate, zoom: float) -> float:
@@ -672,6 +679,8 @@ class GDALTilesGenerator:
             "-dsco", f"SIMPLIFICATION_MAX_ZOOM={min(top_simplification, simplification)}",
             "-dsco", f"BUFFER={buffer}",
         ]
+        if getattr(self, "tile_grid", 4096) != 4096:
+            cmd += ["-dsco", f"EXTENT={self.tile_grid}"]
         if conf_path:
             cmd += ["-dsco", f"CONF={conf_path}"]
         return cmd
@@ -797,6 +806,9 @@ class GDALTilesGenerator:
                                                         self._simplification(members),
                                                         _SIMPLIFICATION_MAX_ZOOM,
                                                         self._buffer(members),
+                                                        *([["grid", self.tile_grid]]
+                                                          if getattr(self, "tile_grid", 4096) != 4096
+                                                          else []),
                                                         *self._small_key(members),
                                                         *([["merged", self.merged[owner_id]]]
                                                           if owner_id in self.merged else []))

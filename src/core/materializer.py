@@ -287,6 +287,12 @@ class SymbolMaterializer:
         self.project_crs = crs_ref(crs)
 
     # -- helpers -----------------------------------------------------------
+    def _units_per_px(self) -> float:
+        """Tile grid units per CSS pixel of the export's tiles (8, 16 for
+        exports to zoom 18+: fidelity.zoom.tile_grid)."""
+        from .fidelity.zoom import tile_grid  # pylint: disable=import-outside-toplevel
+        return tile_grid(self.max_zoom) / 512.0
+
     def _zoom_range(self, rule: FlattenedRule) -> Tuple[int, int]:
         """(first, last) zoom of a rule within the export's zooms (first >
         last: none of them)."""
@@ -3377,8 +3383,9 @@ class SymbolMaterializer:
         opacity = flat_rule.rule.symbol().opacity()
         width_px = width_mm * 96.0 / 25.4
         world = 2 * math.pi * 6378137.0
-        # Geometry grid of the last tiles (4096 units per 512 px tile).
-        quantum = world / (512.0 * 2.0 ** self._zoom_range(flat_rule)[1]) / 8.0
+        # Geometry grid of the last tiles (4096 units per 512 px tile, 8192
+        # for exports to zoom 18+).
+        quantum = world / (512.0 * 2.0 ** self._zoom_range(flat_rule)[1]) / self._units_per_px()
 
         def zoom_rules(size_px):
             """[(rule, size)]: ``size_px`` in EPSG:3857 metres (MapLibre's
@@ -3587,7 +3594,7 @@ class SymbolMaterializer:
             # units a tile: 8 px at 6 zooms over; narrower polygons
             # collapse), within what is left of the output budget, at most
             # OVERZOOM_ARROW_STEPS bands a zoom. Then a line and head markers.
-            quantum = self._map_units_per_mm(flat_rule, high) * 25.4 / 96.0 / 8.0
+            quantum = self._map_units_per_mm(flat_rule, high) * 25.4 / 96.0 / self._units_per_px()
             kept = 0
             for rule in over:
                 per_mm = self._map_units_per_mm(flat_rule, self.rule_zoom(rule) + 1.0)
@@ -4145,7 +4152,8 @@ class SymbolMaterializer:
         # the distance is at least a unit of their geometry grid (4096 units
         # a tile), within what is left of the output budget. Narrower, the
         # bands would collapse onto the outline: the inner colour from there.
-        quantum = self._map_units_per_mm(flat_rule, self._zoom_range(flat_rule)[1]) * 25.4 / 96.0 / 8.0
+        quantum = self._map_units_per_mm(flat_rule, self._zoom_range(flat_rule)[1]) * 25.4 / 96.0 \
+            / self._units_per_px()
         grid = 0
         for rule in over:
             if mm * self._map_units_per_mm(flat_rule, self.rule_zoom(rule) + 0.5) < quantum:
