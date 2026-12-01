@@ -14,12 +14,14 @@ def test_breaks_entities_and_unknown_tags():
 
 
 def test_sections_are_capped_and_format_lists_them_all():
-    text = "".join(f"n{i}<sub>s{i}</sub>" for i in range(10))
+    count = MAX_SECTIONS // 2 + 5  # two runs each: more than MAX_SECTIONS
+    text = "".join(f"n{i}<sub>s{i}</sub>" for i in range(count))
     sections = html_sections(text)
     assert len(sections) == MAX_SECTIONS
-    assert "".join(t for t, _ in sections) == "".join(f"n{i}s{i}" for i in range(10))
+    assert "".join(t for t, _ in sections) == "".join(f"n{i}s{i}" for i in range(count))
     expression = format_expression()
     assert expression[0] == "format" and len(expression) == 1 + 2 * MAX_SECTIONS
+    assert len(format_expression(sections=3)) == 1 + 2 * 3
 
 
 def test_runs_keep_colours_weights_slants_families_and_point_sizes():

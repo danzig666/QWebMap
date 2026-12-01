@@ -2040,3 +2040,48 @@ def test_an_ellipse_buffer_frame_is_as_large_as_qgis(tmp_path, monkeypatch, unit
     (qf, _), (bf, _) = (_red_and_blue_boxes(str(tmp_path / f"v_{n}.png")) for n in ("qgis", "browser"))
     for a, b in zip(qf, bf):  # the ellipse's edges within 3 px
         assert abs(a - b) <= 3, (qf, bf)
+
+
+@pytest.mark.skipif(not hasattr(__import__("qgis.core", fromlist=["QgsTextCharacterFormat"])
+                                .QgsTextCharacterFormat, "hasBackground"),
+                    reason="QGIS draws HTML background colours from 3.44")
+def test_html_badges_are_drawn_as_in_qgis(tmp_path):
+    """Runs of an HTML label on a background colour ("badges": route
+    numbers on their colour) are drawn as QGIS draws them: their boxes in
+    place in the line of text."""
+    from qgis.core import QgsFeature, QgsGeometry, QgsPalLayerSettings, QgsTextFormat, \
+        QgsVectorLayer, QgsVectorLayerSimpleLabeling, QgsSingleSymbolRenderer, QgsMarkerSymbol
+    memory = QgsVectorLayer("Point?crs=EPSG:3857&field=t:string", "badges", "memory")
+    feature = QgsFeature(memory.fields())
+    feature.setAttributes(['Line <span style="background-color:#d40000;color:#ffffff">&nbsp;12&nbsp;</span> '
+                           '<span style="background-color:#0055aa;color:#ffffff">M2</span> Station'])
+    feature.setGeometry(QgsGeometry.fromWkt(f"POINT({CENTER[0]} {CENTER[1]})"))
+    memory.dataProvider().addFeature(feature)
+    layer = to_geopackage(memory, str(tmp_path / "badges.gpkg"))
+    layer.setRenderer(QgsSingleSymbolRenderer(QgsMarkerSymbol.createSimple({"size": "0"})))
+    settings = QgsPalLayerSettings()
+    settings.fieldName = "t"
+    settings.placement = Qgis.LabelPlacement.OverPoint
+    fmt = QgsTextFormat()
+    fmt.setSize(16)
+    fmt.setSizeUnit(Qgis.RenderUnit.Pixels)
+    fmt.setColor(QColor("black"))
+    fmt.setAllowHtmlFormatting(True)
+    settings.setFormat(fmt)
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    layer.setLabelsEnabled(True)
+    _compare(tmp_path, layer, metric="shape")
+    from PIL import Image
+    boxes = {}
+    for name in ("qgis", "browser"):
+        image = Image.open(str(tmp_path / f"v_{name}.png")).convert("RGB")
+        red = [(x, y) for y in range(image.height) for x in range(image.width)
+               if (lambda p: p[0] > 170 and p[1] < 60 and p[2] < 60)(image.getpixel((x, y)))]
+        blue = [(x, y) for y in range(image.height) for x in range(image.width)
+                if (lambda p: p[0] < 40 and 60 < p[1] < 120 and p[2] > 140)(image.getpixel((x, y)))]
+        assert red and blue, name  # both badges drawn
+        boxes[name] = [(min(x for x, _ in px), min(y for _, y in px), max(x for x, _ in px),
+                        max(y for _, y in px)) for px in (red, blue)]
+    for qgis, browser in zip(boxes["qgis"], boxes["browser"]):
+        # The same size and place (within a few px: glyph metrics differ).
+        assert all(abs(a - b) <= 4 for a, b in zip(qgis, browser)), boxes

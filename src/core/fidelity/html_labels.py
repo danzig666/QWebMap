@@ -25,9 +25,13 @@ Handled, as QGIS draws them:
 * ``<br>`` and the end of a ``<p>``/``<div>`` as line breaks, character
   entities.
 
-Not drawn: background colours of a run (``background-color``, ``bgcolor``:
-QGIS draws a box behind that run) - reported as approximated through a flag
-field; underline and strike-out; other tags keep their text.
+Runs with a background colour (``background-color``, ``bgcolor``: QGIS
+draws a box behind that run) are "badges": MapLibre has no background per
+section, so the run is drawn by QGIS into an image (its text on its box,
+maplibre_converter) and the section is that image. Its slot holds the
+badge's name (``badge_name``: the run, which the image is drawn from).
+
+Not drawn: underline and strike-out; other tags keep their text.
 
 The parser is our own (not ``QgsTextDocument``): QGIS 3.34 and 4 report
 ``<small>``, ``<big>``, line breaks and backgrounds differently, and the
@@ -41,12 +45,18 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from . import expressions as ex
 
-MAX_SECTIONS = 16
+# Most runs a label keeps (beyond: the rest takes the last run's format). A
+# dataset's labels get as many slots as its longest one uses (counted at
+# export: q2vt_html_count), so a long label of badges costs the others
+# nothing.
+MAX_SECTIONS = 256
 TEXT_FIELD = "q2vt_label_h{}"
+BADGE_FIELD = "q2vt_label_b{}"
+BADGE_PREFIX = "q2vtb|"
 SCALE_FIELD = "q2vt_label_s{}"
 COLOR_FIELD = "q2vt_label_c{}"
 FONT_FIELD = "q2vt_label_f{}"
-# Per label: 1 = a run has a background colour (not drawn), 2 = more runs
+# Per label: 1 = a run has a background colour (a badge), 2 = more runs
 # than MAX_SECTIONS (the last section keeps the rest of the text).
 FLAGS_FIELD = "q2vt_label_hf"
 FLAG_BACKGROUND, FLAG_TRUNCATED = 1, 2
@@ -70,7 +80,7 @@ class Run(NamedTuple):
     scale: float = 1.0
     color: str = ""
     font: str = ""
-    background: bool = False
+    background: str = ""  # its box's colour (CSS): a badge
 
 
 def _style(declarations: str) -> Dict[str, str]:
@@ -109,7 +119,7 @@ def _frame(name: str, attributes: str) -> dict:
         if attrs.get("face"):
             frame["family"] = attrs["face"].split(",")[0].strip().strip("'\"")
     if attrs.get("bgcolor"):
-        frame["background"] = True
+        frame["background"] = css_color(attrs["bgcolor"])
     style = _style(attrs.get("style", ""))
     if style.get("color"):
         frame["color"] = css_color(style["color"])
@@ -135,13 +145,13 @@ def _frame(name: str, attributes: str) -> dict:
         except ValueError:
             pass
     if style.get("background-color") or style.get("background"):
-        background = (style.get("background-color") or style.get("background")).lower()
-        frame["background"] = background not in ("transparent", "none", "")
+        background = (style.get("background-color") or style.get("background")).strip().lower()
+        frame["background"] = "" if background in ("transparent", "none", "") else css_color(background)
     return frame
 
 
-def _current(stack: List[dict], base_points: Optional[float]) -> Tuple[float, str, str, bool]:
-    scale, points, color, family, bold, italic, background = 1.0, None, "", "", None, None, False
+def _current(stack: List[dict], base_points: Optional[float]) -> Tuple[float, str, str, str]:
+    scale, points, color, family, bold, italic, background = 1.0, None, "", "", None, None, ""
     for frame in stack:
         scale *= frame.get("scale", 1.0)
         points = frame.get("points", points)
@@ -149,7 +159,7 @@ def _current(stack: List[dict], base_points: Optional[float]) -> Tuple[float, st
         family = frame.get("family", family)
         bold = frame.get("bold", bold)
         italic = frame.get("italic", italic)
-        background = background or frame.get("background", False)
+        background = frame.get("background", background)  # (the innermost box)
     if points and base_points:
         scale *= points / base_points
     flag = {None: "", True: "1", False: "0"}
@@ -241,9 +251,44 @@ def _run(text, index: int, base_points=None) -> Optional[Run]:
 # Every section field takes the label's base size: an absolute font-size
 # starts a run only with it, so fields parsed without it pair up wrongly.
 def section_text(text, index: int, base_points=None) -> Optional[str]:
-    """None after the last run (a NULL field: not written into the tiles)."""
+    """None after the last run (a NULL field: not written into the tiles).
+    A badge keeps its text too: drawn only where its image is missing."""
     run = _run(text, index, base_points)
     return run.text if run else None
+
+
+def badge_name(run: Run, style: str = "") -> str:
+    """The image name of a badge run: the run itself (``style``: the label's
+    format, as rules_exporter.label_format_key; the image is drawn with it),
+    so the converter can draw the image from its name."""
+    return "|".join([BADGE_PREFIX.rstrip("|"), style, run.background, run.color, run.font,
+                     repr(float(run.scale)), run.text])
+
+
+def parse_badge(name: str) -> Optional[Tuple[str, Run]]:
+    """(label format key, run) of a badge name; None if not one."""
+    if not isinstance(name, str) or not name.startswith(BADGE_PREFIX):
+        return None
+    parts = name.split("|", 6)
+    if len(parts) != 7:
+        return None
+    _prefix, style, background, color, font_key, scale, text = parts
+    try:
+        value = float(scale)
+    except ValueError:
+        return None
+    return style, Run(text, value, color, font_key, background)
+
+
+def section_badge(text, index: int, base_points=None, style: str = "") -> Optional[str]:
+    """The badge image name of run ``index``; None for a plain run."""
+    run = _run(text, index, base_points)
+    return badge_name(run, style) if run and run.background else None
+
+
+def run_count(text, base_points=None) -> int:
+    """How many sections the label needs."""
+    return len(html_runs(text, base_points))
 
 
 def section_scale(text, index: int, base_points=None) -> Optional[float]:
@@ -269,23 +314,41 @@ def font_key_parts(key: str) -> Tuple[str, Optional[bool], Optional[bool]]:
     return family, flag.get(bold), flag.get(italic)
 
 
-def format_expression(color=None, fonts: Optional[list] = None, sections: int = MAX_SECTIONS) -> list:
+def format_expression(color=None, fonts: Optional[list] = None, sections: int = MAX_SECTIONS,
+                      badges: Optional[set] = None, badge_scale=None) -> list:
     """MapLibre ``text-field`` drawing the stored sections. ``color``: the
     label's ``text-color`` (a section without its own colour); ``fonts``:
     ``text-font`` per run font key (a ``match`` on the section's font field
     is built from it), None: the label's font for every section;
     ``sections``: as many as the dataset's longest label uses (each costs
-    every label of the layer its layout time)."""
+    every label of the layer its layout time); ``badges``: the sections
+    that hold a badge in some label (an image section after their text,
+    the text drawn only without a badge), ``badge_scale`` its font-scale
+    (MapLibre scales images in text by text-size / 24: drawn at 24 px)."""
     expression: list = ["format"]
     for index in range(max(1, min(MAX_SECTIONS, sections))):
-        options: dict = {"font-scale": ex.to_number(["get", SCALE_FIELD.format(index)], 1)}
-        if color is not None:
-            options["text-color"] = ["to-color", ["get", COLOR_FIELD.format(index)], color]
-        if fonts:
-            options["text-font"] = ["match", ["coalesce", ["get", FONT_FIELD.format(index)], ""],
-                                    *fonts[:-1], fonts[-1]]
-        expression += [["coalesce", ["get", TEXT_FIELD.format(index)], ""], options]
+        if badges and index in badges:
+            badge = ["get", BADGE_FIELD.format(index)]
+            text = ["case", ["has", BADGE_FIELD.format(index)], "",
+                    ["coalesce", ["get", TEXT_FIELD.format(index)], ""]]
+            expression += [text, _section_options(index, color, fonts),
+                           ["image", ["coalesce", badge, ""]],
+                           {"font-scale": badge_scale if badge_scale is not None else 1,
+                            "vertical-align": "center"}]
+            continue
+        expression += [["coalesce", ["get", TEXT_FIELD.format(index)], ""],
+                       _section_options(index, color, fonts)]
     return expression
+
+
+def _section_options(index: int, color, fonts) -> dict:
+    options: dict = {"font-scale": ex.to_number(["get", SCALE_FIELD.format(index)], 1)}
+    if color is not None:
+        options["text-color"] = ["to-color", ["get", COLOR_FIELD.format(index)], color]
+    if fonts:
+        options["text-font"] = ["match", ["coalesce", ["get", FONT_FIELD.format(index)], ""],
+                                *fonts[:-1], fonts[-1]]
+    return options
 
 
 def register_expression_functions() -> None:
@@ -297,9 +360,10 @@ def register_expression_functions() -> None:
 
     # _REGISTERED is empty after a plugin reload: replace the old module's
     # functions (another signature).
-    if _REGISTERED and QgsExpression.isFunctionName("q2vt_html_color"):
+    if _REGISTERED and QgsExpression.isFunctionName("q2vt_html_badge"):
         return
-    for name in ("q2vt_html_text", "q2vt_html_scale"):  # an older registration
+    for name in ("q2vt_html_text", "q2vt_html_scale", "q2vt_html_color", "q2vt_html_font",
+                 "q2vt_html_flags", "q2vt_html_badge", "q2vt_html_count"):  # an older registration
         if QgsExpression.isFunctionName(name):
             QgsExpression.unregisterFunction(name)
 
@@ -324,10 +388,19 @@ def register_expression_functions() -> None:
     def q2vt_html_flags(text, base_points=None):
         return html_flags(text, base_points) or None
 
+    @qgsfunction(group="Custom", referenced_columns=[])
+    def q2vt_html_badge(text, index, base_points=None, style=""):
+        return section_badge(text, int(index), base_points, str(style or ""))
+
+    @qgsfunction(group="Custom", referenced_columns=[])
+    def q2vt_html_count(text, base_points=None):
+        return run_count(text, base_points)
+
     # QGIS keeps only a pointer: without a reference the functions are
     # garbage collected and the next evaluation crashes.
+    _REGISTERED.clear()
     _REGISTERED.extend([q2vt_html_text, q2vt_html_scale, q2vt_html_color, q2vt_html_font,
-                        q2vt_html_flags])
+                        q2vt_html_flags, q2vt_html_badge, q2vt_html_count])
 
 
 _REGISTERED: list = []

@@ -69,7 +69,15 @@ def test_html_runs_get_their_colour_and_font(plugin, tmp_path, export):  # noqa:
     if os.path.exists(report):
         codes += [d["code"] + " " + d.get("message", "")
                   for d in json.load(open(report, encoding="utf-8")).get("diagnostics", [])]
-    assert any("background colour" in str(c) for c in codes), codes
+    from qgis.core import QgsTextCharacterFormat  # pylint: disable=import-outside-toplevel
+    if hasattr(QgsTextCharacterFormat, "hasBackground"):
+        # QGIS 3.44+: the run on a background colour is a badge, an image section.
+        images = [part for part in field[1:] if isinstance(part, list) and part[:1] == ["image"]]
+        assert images and not any("background colour" in str(c) for c in codes), (field, codes)
+        sprite = json.load(open(os.path.join(result, "style", "sprite", "sprite.json"), encoding="utf-8"))
+        assert any(name.startswith("q2vtb|") for name in sprite), list(sprite)
+    else:  # (QGIS 3.34 draws no background colours: plain text, reported)
+        assert any("background colour" in str(c) for c in codes), codes
 
 
 def _exported_runs(tmp_path, text):

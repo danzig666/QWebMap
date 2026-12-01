@@ -5022,9 +5022,13 @@ class RulesExporter:
             base = _format_points(settings.format())
             # 0, not NULL: a NULL argument makes the function NULL.
             base = repr(base) if base else "0"
-            for index in range(html_labels.MAX_SECTIONS):
+            style = QgsExpression.quotedString(label_format_key(settings.format()))
+            for index in range(self._html_section_count(flat_rule, filter_exp, base)):
                 fields.append((10, f"q2vt_html_text({filter_exp}, {index}, {base})",
                                html_labels.TEXT_FIELD.format(index)))
+                # A run on a background colour: a badge, drawn as an image.
+                fields.append((10, f"q2vt_html_badge({filter_exp}, {index}, {base}, {style})",
+                               html_labels.BADGE_FIELD.format(index)))
                 fields.append((6, f"q2vt_html_scale({filter_exp}, {index}, {base})",
                                html_labels.SCALE_FIELD.format(index)))
                 fields.append((10, f"q2vt_html_color({filter_exp}, {index}, {base})",
@@ -5035,6 +5039,24 @@ class RulesExporter:
         settings.isExpression = False
         settings.fieldName = field_name
         return fields
+
+    @staticmethod
+    def _html_section_count(flat_rule: FlattenedRule, label: str, base: str) -> int:
+        """Sections the longest HTML label of the rule's layer needs (one
+        slot field set each), at least one, at most MAX_SECTIONS."""
+        layer = flat_rule.layer
+        try:
+            from qgis.core import QgsAggregateCalculator  # pylint: disable=import-outside-toplevel
+            maximum = getattr(getattr(Qgis, "Aggregate", None), "Max", None) or \
+                QgsAggregateCalculator.Aggregate.Max  # (QGIS 3.34)
+            value = layer.aggregate(maximum, f"q2vt_html_count({label}, {base})")[0]
+        except (AttributeError, TypeError, RuntimeError):
+            value = None
+        try:
+            count = int(value)
+        except (TypeError, ValueError):
+            count = html_labels.MAX_SECTIONS // 16  # unknown: the earlier 16
+        return max(1, min(html_labels.MAX_SECTIONS, count))
 
     @staticmethod
     def _active_expression(props, key) -> str:
@@ -5801,6 +5823,21 @@ def vertex_characters(text, html: bool = False) -> List[str]:
 
 
 _VERTEX_FUNCTIONS: list = []
+
+
+def label_format_key(text_format) -> str:
+    """A short key of a label's text format (what its badge images are drawn
+    with): badges of two formats get two names."""
+    import hashlib  # pylint: disable=import-outside-toplevel
+    from qgis.PyQt.QtXml import QDomDocument  # pylint: disable=import-outside-toplevel
+    from qgis.core import QgsReadWriteContext  # pylint: disable=import-outside-toplevel
+    document = QDomDocument()
+    try:
+        document.appendChild(text_format.writeXml(document, QgsReadWriteContext()))
+        text = document.toString()
+    except (AttributeError, TypeError, RuntimeError):
+        text = f"{text_format.font().family()}|{text_format.size()}|{text_format.color().name()}"
+    return hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
 
 
 def _format_points(text_format) -> Optional[float]:
