@@ -1961,6 +1961,13 @@ def merge_mbtiles(parts: List[str], output: str, min_zoom: int, max_zoom: int,
                                 ((z, x, y, blob) for ((z, x, y), _), blob in zip(batch, data)))
         vector_layers, stats = _unique_layers(vector_layers, "id"), _unique_layers(stats, "layer")
         bounds = bounds or [-180.0, -85.0511, 180.0, 85.0511]
+        # A single point or one straight east-west line has no width or
+        # height: QGIS 4.4 (Debian) raised opening such an MBTiles and the
+        # export stopped. About a metre around it.
+        if bounds[2] - bounds[0] < 1e-5:
+            bounds = [bounds[0] - 5e-6, bounds[1], bounds[2] + 5e-6, bounds[3]]
+        if bounds[3] - bounds[1] < 1e-5:
+            bounds = [bounds[0], bounds[1] - 5e-6, bounds[2], bounds[3] + 5e-6]
         center = [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2, min_zoom]
         metadata = {
             "name": "tiles", "description": "", "version": "2", "minzoom": str(min_zoom),

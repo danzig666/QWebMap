@@ -159,7 +159,8 @@ def get_md5(*args, **kwargs):
         is returned if raise_error_if_unavailable is set to False.
     """
     if MD5_AVAILABLE:
-        return hashlib.md5(*args, **kwargs)
+        kwargs.pop("usedforsecurity", None)
+        return hashlib.md5(*args, usedforsecurity=False, **kwargs)
     else:
         raise MD5UnavailableError()
 

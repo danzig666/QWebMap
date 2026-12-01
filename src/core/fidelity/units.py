@@ -135,9 +135,34 @@ def is_web_mercator(crs) -> bool:
         return False
     if crs.authid() in ("EPSG:3857", "EPSG:900913"):
         return True
-    from qgis.core import QgsCoordinateReferenceSystem  # pylint: disable=import-outside-toplevel
-    proj = set((crs.toProj() or "").split())
-    return bool(proj) and proj == set(QgsCoordinateReferenceSystem("EPSG:3857").toProj().split())
+    return _spherical_mercator(crs.toProj() or "")
+
+
+def _spherical_mercator(proj: str) -> bool:
+    """A PROJ string of Mercator on the 6378137 m sphere, true scale at the
+    equator, no false origin, in metres: Web Mercator's numbers whatever the
+    spelling ("+a=6378137 +b=6378137 +k=1", or "+R=6378137" as newer PROJ
+    writes ESRI:102113)."""
+    params = {}
+    for token in proj.split():
+        key, _, value = token.lstrip("+").partition("=")
+        params[key] = value
+    if params.get("proj") != "merc" or params.get("units", "m") != "m":
+        return False
+
+    def number(key, default=0.0):
+        try:
+            return float(params.get(key, default))
+        except ValueError:
+            return float("nan")
+    radius = number("R", float("nan"))
+    if radius != radius:  # (nan: no R) a = b
+        if number("a", float("nan")) != number("b", float("nan")):
+            return False
+        radius = number("a", float("nan"))
+    return abs(radius - 6378137.0) < 1e-6 and \
+        all(abs(number(key)) < 1e-9 for key in ("lat_ts", "lon_0", "x_0", "y_0")) and \
+        abs(number("k", 1.0) - 1.0) < 1e-12 and abs(number("k_0", 1.0) - 1.0) < 1e-12
 
 
 @dataclass(frozen=True)

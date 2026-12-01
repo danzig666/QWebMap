@@ -267,6 +267,9 @@ def test_layer_with_a_long_name_exports(plugin, tmp_path):
     path = str(tmp_path / "long.gpkg")
     to_geopackage(small, path)
     layer = _ruled(QgsVectorLayer(f"{path}|layername=kicsi", name, "ogr"))
+    if len(layer.id()) <= 250:
+        # QGIS 4.4 shortens new ids itself; projects saved before keep theirs.
+        layer.setId(name + "_5f126b57_d685_4212_8155_cad8f85657d2")
     assert len(layer.id()) > 250
     feedback = QgsProcessingFeedback()
     errors = []

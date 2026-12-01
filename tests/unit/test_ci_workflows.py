@@ -222,6 +222,7 @@ def test_vendor_record_still_checks_the_pinned_wheels(tmp_path, monkeypatch):
     monkeypatch.setattr(vendor_s3, "WHEELS", {"old-1.0-py3-none-any.whl": None,
                                               "new-1.0-py3-none-any.whl": None})
     monkeypatch.setattr(vendor_s3, "_pypi_url", lambda name: name)
+    monkeypatch.setattr(vendor_s3, "PATCHES", [])  # (the real SDK's files are not in these wheels)
     served = {"old-1.0-py3-none-any.whl": payload + b"x", "new-1.0-py3-none-any.whl": payload}
 
     class Response:  # pylint: disable=too-few-public-methods

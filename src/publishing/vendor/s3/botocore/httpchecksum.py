@@ -166,7 +166,7 @@ class CrtXxhash128Checksum(BaseChecksum):
 
 class Sha1Checksum(BaseChecksum):
     def __init__(self):
-        self._checksum = sha1()
+        self._checksum = sha1(usedforsecurity=False)
 
     def update(self, chunk):
         self._checksum.update(chunk)

@@ -99,7 +99,12 @@ Set WshShell = Nothing
         self._configure_server_placeholders(
             self.output_dir, utils_dir, dest_activator, dest_wrapper, center, python_exe
         )
-        self._save_as_local_qlr()
+        try:
+            self._save_as_local_qlr()
+        except Exception as error:  # noqa: BLE001 - the QLR is extra: the web map is made
+            from qgis.core import QgsMessageLog  # pylint: disable=import-outside-toplevel
+            QgsMessageLog.logMessage(f"QWebMap: the local QGIS layer file (style/tiles.qlr) "
+                                     f"could not be made: {error}", "QWebMap")
         if launch:
             self._launch_server(self.output_dir, dest_activator, dest_wrapper)
 

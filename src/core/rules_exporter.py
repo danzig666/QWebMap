@@ -177,7 +177,7 @@ def _file_id(layer_id: str) -> str:
     if len(layer_id) <= 56:
         return layer_id
     import hashlib  # pylint: disable=import-outside-toplevel
-    return f"{layer_id[:39]}_{hashlib.sha1(layer_id.encode('utf-8')).hexdigest()[:16]}"
+    return f"{layer_id[:39]}_{hashlib.sha1(layer_id.encode('utf-8'), usedforsecurity=False).hexdigest()[:16]}"
 
 
 # Drawing rank of each feature under the renderer's order-by clauses.

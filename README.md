@@ -673,7 +673,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.61.3**. Newest first:
+This README describes QWebMap **4.61.4**. Newest first:
+
+**4.61.4** — QGIS 4.4 fixes (the Publish window opens; one-point and one-line maps export; ESRI:102113), tested on QGIS 4.4.0; passes the plugin portal's security check.
 
 **4.61.3** — polygon labels no longer vanish for a whole layer when a few shapes become invalid at a low zoom.
 

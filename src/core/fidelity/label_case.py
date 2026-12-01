@@ -14,7 +14,7 @@ CASE_NAMES = {"nochange": 0, "upper": 1, "lower": 2, "capitalize": 4, "smallcaps
 _SMALL_CAPS = (5, 1006)
 WORD_JOINER = "⁠"  # not whitespace to MapLibre, no width
 # Direction marks a line may start or end with (the spaces go inside them).
-_MARKS = "‎‏‪-‮⁦-⁩"
+_MARKS = "\u200e\u200f\u202a-\u202e\u2066-\u2069"  # (escapes: Bandit B613, the plugin portal)
 
 
 def case_mode(value) -> Optional[int]:
