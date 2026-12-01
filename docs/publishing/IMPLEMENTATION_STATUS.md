@@ -2480,3 +2480,14 @@ Reimplemented, no code copied.
 * `RulesExporter._dissolve_parts`: the keep-biggest-part dissolve of polygon labels, on failure
   (GEOS TopologyException, "The algorithm returned no output") `native:fixgeometries` (structure)
   and dissolve again, then `native:collect` (tests/integration/test_label_dissolve.py).
+
+## 4.61.4 — QGIS 4.4, plugin portal
+
+* CI Qt6 on `qgis/qgis:4.4.0` (Ubuntu 26.04, Python 3.14) and `4.4.0-trixie` for the browser tests
+  (Playwright 1.56 has no Ubuntu 26.04 support); `prepare_qgis_container.sh` installs python3-scipy.
+* `PublishDialog._extent_size_km`: Web Mercator to degrees by formula (a PROJ transform raised on 4.4).
+* `units.is_web_mercator`: PROJ parameters compared (`_spherical_mercator`: +R=6378137 or a=b=6378137).
+* `tiles_generator`: MBTiles bounds of zero width/height padded (QGIS 4.4 Debian raised opening them);
+  `ServerInitializer.serve_tiles`: the QLR step logged, never fatal.
+* Bandit: bidi marks as escapes (B613), `usedforsecurity=False` (B324); vendored SDK patched by
+  `tools/publishing/vendor_s3.py` `PATCHES` (tests/unit/test_source_hygiene.py).
