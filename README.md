@@ -676,7 +676,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.61.4**. Newest first:
+This README describes QWebMap **4.62.0**. Newest first:
+
+**4.62.0** — badges in HTML labels (parts on a background colour drawn as in QGIS), up to 256 label parts; a finer tile grid for maps to zoom 18+; HTML line breaks and px sizes as QGIS 3.44+ draws them.
 
 **4.61.4** — QGIS 4.4 fixes (the Publish window opens; one-point and one-line maps export; ESRI:102113), tested on QGIS 4.4.0; passes the plugin portal's security check.
 

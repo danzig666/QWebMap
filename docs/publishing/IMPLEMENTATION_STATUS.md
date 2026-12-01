@@ -2491,3 +2491,22 @@ Reimplemented, no code copied.
   `ServerInitializer.serve_tiles`: the QLR step logged, never fatal.
 * Bandit: bidi marks as escapes (B613), `usedforsecurity=False` (B324); vendored SDK patched by
   `tools/publishing/vendor_s3.py` `PATCHES` (tests/unit/test_source_hygiene.py).
+
+## 4.62.0 — badges, slots, tile grid, covered fill edges (ideas from upstream, reimplemented)
+
+* `core/badge_images.py`: a badge run drawn by `QgsTextRenderer` (the label's format without its
+  background shape and shadow, at the label's text-size, 1x and 2x), cropped to what is drawn;
+  QGIS < 3.44 (no `QgsTextCharacterFormat.hasBackground`) or map-unit sizes: none (plain text).
+* `fidelity/html_labels.py`: `Run.background` the colour; `badge_name`/`parse_badge`
+  (`q2vtb|format key|bg|color|font|scale|text`), `q2vt_html_badge`, `q2vt_html_count`;
+  `MAX_SECTIONS` 256, fields per dataset from its longest label (`RulesExporter._html_section_count`);
+  `format_expression(sections, badges)`: per badge slot the text (empty where a badge is) and an
+  `image` section (`vertical-align: center`). px font sizes ignored; `<br>` as QGIS 3.44+
+  (`_late_breaks`) (tests/unit/test_html_labels.py, tests/browser/test_browser_parity.py badges).
+* Converter `_html_run_values`: used sections, badge names per section (`MAX_BADGES` 1500);
+  `_badge_images` into the sprite sheet.
+* `fidelity/zoom.tile_grid`: 8192 from a last tile zoom of 18; tiles_generator `EXTENT`, buffers,
+  cache key; rules_exporter simplification and line-label windows (`label_lines.tile_line(grid)`);
+  materializer quanta (tests/integration/test_tile_grid.py).
+* `covered_fill_edges`: `fill-antialias` false under a solid outline of the same tile layer, filter
+  and zooms (tests/integration/test_covered_fill_edges.py).
