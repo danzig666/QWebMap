@@ -7648,6 +7648,7 @@ class QgisMapLibreStyleExporter:
             GlyphGenerator(self.glyphs, 'q2vt_label', glyphs_dir).generate()
         else:
             del self.style["glyphs"]
+        covered_fill_edges(self.style["layers"])
         self._unique_layer_ids()
         rounded_style = self.round_numeric_values(self.style)
         # A layer MapLibre rejects takes the whole map with it: left out.
@@ -7695,3 +7696,59 @@ class QgisMapLibreStyleExporter:
 
 if __name__ == "__console__":
     exporter = QgisMapLibreStyleExporter(output_dir=QgsProcessingUtils.tempFolder(), utils_dir=None)
+
+
+def _opaque_colour(value) -> bool:
+    """A literal colour without transparency ("#rrggbb", "rgb(...)",
+    "rgba(..., 1)")."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip().lower()
+    if text.startswith("#"):
+        return len(text) in (4, 7) or (len(text) == 9 and text.endswith("ff"))
+    if text.startswith("rgba("):
+        try:
+            return float(text[5:-1].split(",")[3]) >= 1.0
+        except (IndexError, ValueError):
+            return False
+    return text.startswith("rgb(")
+
+
+def covered_fill_edges(layers: List[dict]) -> int:
+    """``fill-antialias`` off for a fill whose edges an opaque outline covers:
+    the next layer of its tile layer is a solid line over the same features
+    (same filter, zooms and visibility) at least 0.95 px wide (QGIS's
+    default 0.26 mm is 0.98 px), so the smoothed edge MapLibre draws in an
+    extra pass is never seen. Fewer draw calls, smoother panning on large
+    polygon maps. Returns how many fills changed."""
+    changed = 0
+    for index, fill in enumerate(layers):
+        if fill.get("type") != "fill":
+            continue
+        paint = fill.get("paint") or {}
+        if paint.get("fill-antialias") is False or "fill-outline-color" in paint or \
+                paint.get("fill-translate") not in (None, [0, 0]):
+            continue
+        line = next((other for other in layers[index + 1:]
+                     if other.get("source") == fill.get("source")
+                     and other.get("source-layer") == fill.get("source-layer")), None)
+        if line is None or line.get("type") != "line":
+            continue
+        if any(line.get(key) != fill.get(key) for key in ("filter", "minzoom", "maxzoom")) or \
+                (line.get("layout") or {}).get("visibility", "visible") != \
+                (fill.get("layout") or {}).get("visibility", "visible"):
+            continue
+        line_paint = line.get("paint") or {}
+        width = line_paint.get("line-width", 1)
+        if not isinstance(width, (int, float)) or width < 0.95:
+            continue
+        if not _opaque_colour(line_paint.get("line-color", "#000000")) or \
+                line_paint.get("line-opacity", 1) != 1:
+            continue
+        if any(line_paint.get(key) not in (None, 0, [0, 0]) for key in
+               ("line-offset", "line-translate", "line-gap-width", "line-blur")) or \
+                "line-dasharray" in line_paint or "line-pattern" in line_paint:
+            continue
+        fill.setdefault("paint", {})["fill-antialias"] = False
+        changed += 1
+    return changed
