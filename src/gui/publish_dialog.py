@@ -1504,9 +1504,16 @@ class PublishDialog(QDialog):
     def _extent_size_km(self, extent):
         """(width km, height km, EPSG:4326 box) of an EPSG:3857 extent."""
         import math  # pylint: disable=import-outside-toplevel
-        transform = QgsCoordinateTransform(QgsCoordinateReferenceSystem("EPSG:3857"),
-                                           QgsCoordinateReferenceSystem("EPSG:4326"), self.project)
-        box = transform.transformBoundingBox(QgsRectangle(*extent))
+        # Web Mercator to degrees is a formula: no PROJ transform (QGIS 4.4
+        # raised for some extents and the window did not open), clamped to
+        # the projection's range.
+        radius, limit = 6378137.0, 20037508.342789244
+
+        def degrees(x, y):
+            x, y = max(-limit, min(limit, x)), max(-limit, min(limit, y))
+            return math.degrees(x / radius), math.degrees(math.atan(math.sinh(y / radius)))
+        (x0, y0), (x1, y1) = degrees(extent[0], extent[1]), degrees(extent[2], extent[3])
+        box = QgsRectangle(x0, y0, x1, y1)
         # Ground size: Web Mercator units shrink by cos(latitude).
         scale = math.cos(math.radians((box.yMinimum() + box.yMaximum()) / 2))
         return (extent[2] - extent[0]) * scale / 1000, (extent[3] - extent[1]) * scale / 1000, box
