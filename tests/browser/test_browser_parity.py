@@ -2045,20 +2045,25 @@ def test_an_ellipse_buffer_frame_is_as_large_as_qgis(tmp_path, monkeypatch, unit
 @pytest.mark.skipif(not hasattr(__import__("qgis.core", fromlist=["QgsTextCharacterFormat"])
                                 .QgsTextCharacterFormat, "hasBackground"),
                     reason="QGIS draws HTML background colours from 3.44")
-def test_html_badges_are_drawn_as_in_qgis(tmp_path):
+@pytest.mark.parametrize("text", [
+    'Line <span style="background-color:#d40000;color:#ffffff">&nbsp;12&nbsp;</span> '
+    '<span style="background-color:#0055aa;color:#ffffff">M2</span> Station',
+    'Bus <span style="background-color:#d40000;color:#ffffff">12</span><br>'
+    'Tram <span style="background-color:#0055aa;color:#ffffff;font-size:12px">M2</span> stop'])
+def test_html_badges_are_drawn_as_in_qgis(tmp_path, text):
     """Runs of an HTML label on a background colour ("badges": route
     numbers on their colour) are drawn as QGIS draws them: their boxes in
-    place in the line of text."""
+    place in the line of text (on two lines, and a smaller badge)."""
     from qgis.core import QgsFeature, QgsGeometry, QgsPalLayerSettings, QgsTextFormat, \
-        QgsVectorLayer, QgsVectorLayerSimpleLabeling, QgsSingleSymbolRenderer, QgsMarkerSymbol
+        QgsVectorLayer, QgsVectorLayerSimpleLabeling
     memory = QgsVectorLayer("Point?crs=EPSG:3857&field=t:string", "badges", "memory")
     feature = QgsFeature(memory.fields())
-    feature.setAttributes(['Line <span style="background-color:#d40000;color:#ffffff">&nbsp;12&nbsp;</span> '
-                           '<span style="background-color:#0055aa;color:#ffffff">M2</span> Station'])
+    feature.setAttributes([text])
     feature.setGeometry(QgsGeometry.fromWkt(f"POINT({CENTER[0]} {CENTER[1]})"))
     memory.dataProvider().addFeature(feature)
     layer = to_geopackage(memory, str(tmp_path / "badges.gpkg"))
-    layer.setRenderer(QgsSingleSymbolRenderer(QgsMarkerSymbol.createSimple({"size": "0"})))
+    from qgis.core import QgsNullSymbolRenderer  # pylint: disable=import-outside-toplevel
+    layer.setRenderer(QgsNullSymbolRenderer())  # the labels alone
     settings = QgsPalLayerSettings()
     settings.fieldName = "t"
     settings.placement = Qgis.LabelPlacement.OverPoint

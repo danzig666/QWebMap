@@ -8,9 +8,16 @@ def test_sub_and_mismatched_close_as_qt():
         ("1ő→1ő\n", 1.0), ("4.35 ha", round(SUB_SUP_SCALE, 4))]
 
 
-def test_breaks_entities_and_unknown_tags():
-    assert html_sections("a<br>b &amp; <b>c</b>") == [("a\nb & c", 1.0)]
-    assert html_sections(None) == [] and html_sections("x") == [("x", 1.0)]
+def test_breaks_entities_and_unknown_tags(monkeypatch):
+    """(QGIS before 3.44: a <br> breaks where it stands; see below for 3.44+.)"""
+    from fidelity import html_labels
+    monkeypatch.setattr(html_labels, "_late_line_breaks", lambda: False)
+    html_labels._parse.cache_clear()  # pylint: disable=protected-access
+    try:
+        assert html_sections("a<br>b &amp; <b>c</b>") == [("a\nb & c", 1.0)]
+        assert html_sections(None) == [] and html_sections("x") == [("x", 1.0)]
+    finally:
+        html_labels._parse.cache_clear()  # pylint: disable=protected-access
 
 
 def test_sections_are_capped_and_format_lists_them_all():
@@ -80,3 +87,30 @@ def test_size_only_span_fields_come_from_one_parse():
     assert [section_text(text, i, 10) for i in range(3)] == ["Big", " small", None]
     assert [section_scale(text, i, 10) for i in range(2)] == [2.0, None]
     assert section_color(text, 1, 10) is None and section_font(text, 1, 10) is None
+
+
+def test_line_breaks_as_qgis_344_draws_them(monkeypatch):
+    """QGIS 3.44+ (QgsTextDocument) breaks at a <br> unless it opens a run of
+    formatting, and at the end of the text after a <br> in its run (not at
+    the end of the label); checked against QGIS 3.44 and 4.4 renderings."""
+    from fidelity import html_labels
+    monkeypatch.setattr(html_labels, "_late_line_breaks", lambda: True)
+    html_labels._parse.cache_clear()  # pylint: disable=protected-access
+    try:
+        for text, drawn in [
+                ("Line one<br>Line two", "Line one\nLine two"),
+                ("a<br>b &amp; <b>c</b> d", "a\nb & \nc d"),
+                ("<b>x</b><br>y<br>z <i>w</i> v", "xy\nz \nw v"),
+                ("p<br><b>q</b> r", "p\nq r"),
+                ("Bus <b>12</b><br>Tram stop", "Bus 12Tram stop"),
+                ('Bus <span style="background-color:#d40000">12</span><br>Tram '
+                 '<span style="background-color:#0055aa">M2</span> stop', "Bus 12Tram \nM2 stop")]:
+            assert "".join(r.text for r in html_labels.html_runs(text, 12)) == drawn, text
+    finally:
+        html_labels._parse.cache_clear()  # pylint: disable=protected-access
+
+
+def test_px_font_sizes_are_ignored_as_qgis_does():
+    from fidelity.html_labels import html_runs
+    assert [r.scale for r in html_runs('a <span style="font-size:24px">b</span>', 12)] == [1.0]
+    assert html_runs('a <span style="font-size:24pt">b</span>', 12)[-1].scale == 2.0

@@ -15,14 +15,16 @@ font), and the style lists them:
 Handled, as QGIS draws them:
 
 * sizes: ``<sub>``/``<sup>`` (2/3 size), ``<small>`` / ``<big>`` (Qt's next
-  size), ``font-size`` in pt or px (absolute: relative to the label's size);
+  size), ``font-size`` in pt (absolute: relative to the label's size; px
+  sizes QGIS ignores);
   a closing tag ends the innermost size change, as Qt does for mismatched
   tags (``<sub>..</small>``);
 * colours: ``color`` in a style, ``<font color>`` (CSS colour names, #rgb,
   #rrggbb, Qt's #aarrggbb, rgb()/rgba());
 * fonts: ``<b>``/``<strong>``, ``<i>``/``<em>``, ``font-weight``,
   ``font-style``, ``font-family`` / ``<font face>`` (the first family);
-* ``<br>`` and the end of a ``<p>``/``<div>`` as line breaks, character
+* ``<br>`` and the end of a ``<p>``/``<div>`` as line breaks (QGIS 3.44+
+  breaks at the end of the run after a ``<br>``: so does the export), character
   entities.
 
 Runs with a background colour (``background-color``, ``bgcolor``: QGIS
@@ -136,10 +138,11 @@ def _frame(name: str, attributes: str) -> dict:
         frame["italic"] = slant in ("italic", "oblique")
     if style.get("font-family"):
         frame["family"] = style["font-family"].split(",")[0].strip().strip("'\"")
-    size = re.fullmatch(r"([0-9.]+)\s*(pt|px)", style.get("font-size", "").lower())
+    # QGIS reads a font-size in pt only (px is ignored, Qt's pixel size).
+    size = re.fullmatch(r"([0-9.]+)\s*pt", style.get("font-size", "").lower())
     if size:
         try:
-            points = float(size.group(1)) * (0.75 if size.group(2) == "px" else 1.0)
+            points = float(size.group(1))
             if points > 0:
                 frame["points"] = points
         except ValueError:
@@ -167,10 +170,47 @@ def _current(stack: List[dict], base_points: Optional[float]) -> Tuple[float, st
     return round(scale, 4), color, "" if font == "||" else font, background
 
 
+_SEPARATOR = "\u2028"  # a <br> as Qt keeps it, in the run of the format where it stands
+
+
+def _late_breaks(runs: List[Run]) -> List[Run]:
+    """Line breaks as QGIS 3.44+ draws a <br> (QgsTextDocument): where it
+    stands, unless it opens a run of formatting; and at the end of the
+    text that follows it in its run - none at the end of the label."""
+    out = []
+    for position, run in enumerate(runs):
+        pieces = run.text.split(_SEPARATOR)
+        if len(pieces) == 1:
+            out.append(run)
+            continue
+        text = pieces[0]
+        for index, piece in enumerate(pieces[1:], start=1):
+            if (index > 1 or pieces[0]) and not text.endswith("\n"):
+                text += "\n"  # in place (not where the run starts)
+            text += piece
+        if position < len(runs) - 1 and not text.endswith("\n"):
+            text += "\n"  # the end of the text after a break
+        if position == len(runs) - 1 and pieces[-1] == "" and text.endswith("\n"):
+            text = text[:-1]  # a <br> ending the label draws nothing
+        if text:
+            out.append(run._replace(text=text))
+    return out
+
+
+def _late_line_breaks() -> bool:
+    """QGIS 3.44 and later move a <br> to the end of the next run."""
+    try:
+        from qgis.core import Qgis  # pylint: disable=import-outside-toplevel
+        return int(Qgis.QGIS_VERSION_INT) >= 34400
+    except (ImportError, AttributeError, ValueError):
+        return False
+
+
 @functools.lru_cache(maxsize=4096)
 def _parse(text: str, base_points: Optional[float]) -> Tuple[Tuple[Run, ...], int]:
     runs: List[Run] = []
     stack: List[dict] = []
+    late = _late_line_breaks()
 
     def add(chunk):
         if not chunk:
@@ -189,7 +229,7 @@ def _parse(text: str, base_points: Optional[float]) -> Tuple[Tuple[Run, ...], in
         closing, name = match.group(1), match.group(2).lower()
         self_closing = bool(match.group(4))
         if name == "br":
-            add("\n")
+            add(_SEPARATOR if late else "\n")
             continue
         if closing:
             index = next((i for i in range(len(stack) - 1, -1, -1) if stack[i]["tag"] == name), None)
@@ -204,6 +244,8 @@ def _parse(text: str, base_points: Optional[float]) -> Tuple[Tuple[Run, ...], in
             continue
         stack.append(_frame(name, match.group(3)))
     add(text[position:])
+    if late:
+        runs = _late_breaks(runs)
     flags = FLAG_BACKGROUND if any(r.background for r in runs) else 0
     if len(runs) > MAX_SECTIONS:  # the rest keeps the last section's formatting
         head, tail = runs[:MAX_SECTIONS - 1], runs[MAX_SECTIONS - 1:]
