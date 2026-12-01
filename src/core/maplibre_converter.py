@@ -3536,7 +3536,7 @@ class QgisMapLibreStyleExporter:
         found = self._html_run_values(source_layer)
         if found is None:
             return
-        colors, keys, flags = found
+        colors, keys, flags, used = found
         fonts = None
         if keys:
             default = layout.get("text-font")
@@ -3559,8 +3559,7 @@ class QgisMapLibreStyleExporter:
                 # (a section's options are per feature, not per zoom)
                 rgba = text_format.color()
                 color = f"rgba({rgba.red()}, {rgba.green()}, {rgba.blue()}, {round(rgba.alphaF(), 3)})"
-        if color is not None or fonts:
-            layout["text-field"] = html_labels.format_expression(color, fonts)
+        layout["text-field"] = html_labels.format_expression(color, fonts, used)
         if flags & html_labels.FLAG_BACKGROUND:
             self.context.report(
                 "Q2VT_LABEL_APPROXIMATE",
@@ -3572,8 +3571,9 @@ class QgisMapLibreStyleExporter:
                 "pieces: the rest of its text takes the last piece's formatting.")
 
     def _html_run_values(self, source_layer: str):
-        """(any run colour, distinct run font keys, OR of the label flags) of
-        an exported dataset; None when it cannot be read."""
+        """(any run colour, distinct run font keys, OR of the label flags,
+        sections its longest label uses) of an exported dataset; None when
+        it cannot be read."""
         from osgeo import ogr  # pylint: disable=import-outside-toplevel
         dataset = ogr.Open(join(self.utils_dir, f"{source_layer}.gpkg"))
         if dataset is None:
@@ -3614,7 +3614,16 @@ class QgisMapLibreStyleExporter:
             for value in query(f'SELECT DISTINCT "{html_labels.FLAGS_FIELD}" FROM "{table}" '
                                f'WHERE "{html_labels.FLAGS_FIELD}" IS NOT NULL'):
                 flags |= int(value or 0)
-        return colors, keys, flags
+        # The last section any label fills (an empty one is NULL or "").
+        text_fields = [html_labels.TEXT_FIELD.format(i) for i in sections]
+        used = 1
+        for index in range(len(text_fields) - 1, 0, -1):
+            if text_fields[index] in names and query(
+                    f'SELECT 1 FROM "{table}" WHERE "{text_fields[index]}" IS NOT NULL '
+                    f'AND "{text_fields[index]}" <> \'\' LIMIT 1'):
+                used = index + 1
+                break
+        return colors, keys, flags, used
 
     @staticmethod
     def _html_run_font(text_format, key: str) -> Optional[str]:

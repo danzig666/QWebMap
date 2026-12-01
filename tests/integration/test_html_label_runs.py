@@ -49,6 +49,9 @@ def test_html_runs_get_their_colour_and_font(plugin, tmp_path, export):  # noqa:
     [label] = [l for l in style["layers"] if l.get("type") == "symbol" and "text-field" in l["layout"]]
     field = label["layout"]["text-field"]
     assert field[0] == "format"
+    # Only the sections its labels use (not all MAX_SECTIONS): text, options per section.
+    from q2vt_plugin.src.core.fidelity import html_labels  # pylint: disable=import-error,import-outside-toplevel
+    assert 1 <= (len(field) - 1) // 2 < html_labels.MAX_SECTIONS, len(field)
     options = field[2]
     assert options["text-color"][:2] == ["to-color", ["get", "q2vt_label_c0"]]
     font = options["text-font"]

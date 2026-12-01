@@ -269,13 +269,15 @@ def font_key_parts(key: str) -> Tuple[str, Optional[bool], Optional[bool]]:
     return family, flag.get(bold), flag.get(italic)
 
 
-def format_expression(color=None, fonts: Optional[list] = None) -> list:
+def format_expression(color=None, fonts: Optional[list] = None, sections: int = MAX_SECTIONS) -> list:
     """MapLibre ``text-field`` drawing the stored sections. ``color``: the
     label's ``text-color`` (a section without its own colour); ``fonts``:
     ``text-font`` per run font key (a ``match`` on the section's font field
-    is built from it), None: the label's font for every section."""
+    is built from it), None: the label's font for every section;
+    ``sections``: as many as the dataset's longest label uses (each costs
+    every label of the layer its layout time)."""
     expression: list = ["format"]
-    for index in range(MAX_SECTIONS):
+    for index in range(max(1, min(MAX_SECTIONS, sections))):
         options: dict = {"font-scale": ex.to_number(["get", SCALE_FIELD.format(index)], 1)}
         if color is not None:
             options["text-color"] = ["to-color", ["get", COLOR_FIELD.format(index)], color]
