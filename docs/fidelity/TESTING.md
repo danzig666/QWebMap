@@ -52,12 +52,13 @@ branch's last successful run (on `hu-hesz` main's merged changes count too). *Ru
 Actions tab always runs everything. JUnit reports are attached to each run. The *Release*
 workflow wants the branch's last successful run to have tested the released code.
 
-The same nightly run also runs the whole suite under Qt6, in the official `qgis/qgis:4.2.3`
-image (`.github/workflows/qt6.yml`, called as the `qt6` job: unit + integration in one job,
-browser in another, after a probe of the PyQt6 enum behaviour, `tools/ci/qt6_probe.py`). That
-image has no git or pip: the workflow installs git before the checkout, and
-`tools/ci/prepare_qgis_container.sh` installs pytest 7.4.4 into a virtualenv that sees the
-system's QGIS. *Run workflow* on "Tests (Qt6, QGIS 4)" runs it alone.
+The same nightly run also runs the whole suite under Qt6, in the official QGIS 4.4.0 images
+(`.github/workflows/qt6.yml`, called as the `qt6` job: unit + integration in one job in
+`qgis/qgis:4.4.0` (Ubuntu 26.04, Python 3.14), browser in another in `qgis/qgis:4.4.0-trixie`
+(Debian 13: Playwright 1.56 has no Ubuntu 26.04 support), after a probe of the PyQt6 enum
+behaviour, `tools/ci/qt6_probe.py`). Both are pinned by digest. The images have no git, pip or
+scipy: the workflow installs git before the checkout, and `tools/ci/prepare_qgis_container.sh`
+installs python3-scipy and pytest 7.4.4 into a virtualenv that sees the system's QGIS. *Run workflow* on "Tests (Qt6, QGIS 4)" runs it alone.
 
 ### QGIS 3.44 / 4.x (required before advertising those versions)
 

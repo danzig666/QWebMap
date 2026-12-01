@@ -18,9 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     container:
-      # Pinned: the 4.2.3 tag was rebuilt on Ubuntu 26.04 (no scipy, no
-      # Playwright Chromium); this digest is the last build the tests ran on.
-      image: qgis/qgis:4.2.3@sha256:8996496c15887a8fae0da05fa38103093ddbf104525bcbd67bf733a914fb1444
+      # QGIS 4.4.0 on Ubuntu 26.04 (Python 3.14), pinned by digest: the
+      # tags are rebuilt. It has no scipy: the prepare script installs it.
+      image: qgis/qgis:4.4.0@sha256:22a532ca665d2d9d42ffd94d5bf008cba744379d73fba958908986dd3dfb0d20
     env:
       QT_QPA_PLATFORM: offscreen
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
@@ -71,9 +71,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     container:
-      # Pinned: the 4.2.3 tag was rebuilt on Ubuntu 26.04 (no scipy, no
-      # Playwright Chromium); this digest is the last build the tests ran on.
-      image: qgis/qgis:4.2.3@sha256:8996496c15887a8fae0da05fa38103093ddbf104525bcbd67bf733a914fb1444
+      # QGIS 4.4.0 on Debian 13 (trixie), pinned by digest: Playwright
+      # 1.56 (tests/browser) installs Chromium's libraries there; it has no
+      # Ubuntu 26.04 support (the image the unit tests use).
+      image: qgis/qgis:4.4.0-trixie@sha256:54193adc74227c2d264606b721eae13cc23924aa6d23e0572e548d5d7fd1581d
     env:
       QT_QPA_PLATFORM: offscreen
       PIP_DISABLE_PIP_VERSION_CHECK: "1"

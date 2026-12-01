@@ -1,5 +1,5 @@
 """The plugin loads and draws glyphs without scipy and OpenCV (QGIS builds
-without them: the QGIS 4.2.3 image rebuilt on Ubuntu 26.04 has no scipy,
+without them: the QGIS 4.2.3 and 4.4 images on Ubuntu 26.04 have no scipy,
 and the plugin failed to load: scipy was imported with the glyph module)."""
 
 import os
