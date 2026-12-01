@@ -211,13 +211,16 @@ def center_anchor(line: Sequence[Point], label_length: float, window: float,
     return None
 
 
-def tile_line(points: Sequence[Point], edge: float = 1.0) -> Optional[List[Tuple[int, int]]]:
+def tile_line(points: Sequence[Point], edge: float = 1.0,
+              grid: int = MVT_UNITS) -> Optional[List[Tuple[int, int]]]:
     """The window as MapLibre reads it from its tile: rounded to the MVT
-    grid (1/8 px), doubled to MapLibre's 8192 units, repeated points
+    grid (1/8 px, 1/16 px on a 8192 grid), in MapLibre's 8192 units, repeated points
     dropped; None unless every point lies in the tile of the first one, at
     least ``edge`` px inside its edges."""
     tx, ty = math.floor(points[0][0] / TILE_PX), math.floor(points[0][1] / TILE_PX)
-    grid, scale = MVT_UNITS / TILE_PX, TILE_UNITS // MVT_UNITS
+    # ``grid``: the tiles' MVT extent (4096; 8192 for exports to zoom 18+).
+    scale = TILE_UNITS // grid
+    grid = grid / TILE_PX
     low, high = edge * TILE_UNITS / TILE_PX, TILE_UNITS - edge * TILE_UNITS / TILE_PX
     out: List[Tuple[int, int]] = []
     for x, y in points:
@@ -249,7 +252,7 @@ def label_windows(xs: Sequence[float], ys: Sequence[float], advances: Sequence[f
                   repeat: float, step: float, *, chop_width: Optional[float] = None,
                   max_in: float = 25.0, max_out: float = -25.0, max_angle: float = 25.0,
                   angle_window: float = 0.0, anchor: float = 0.5, margin: float = 2.0,
-                  fine_step: float = 1.0) -> List[List[Point]]:
+                  fine_step: float = 1.0, grid: int = MVT_UNITS) -> List[List[Point]]:
     """One window per label QGIS draws along the line (pixels of the tile
     zoom): per repeat part (``repeat``; ``chop_width`` the label width the
     cut is made with, default the label's), QGIS's cheapest candidate on its
@@ -274,7 +277,7 @@ def label_windows(xs: Sequence[float], ys: Sequence[float], advances: Sequence[f
     if cumulative[-1] < width:
         return []
     layout = (xs, ys, cumulative, advances, width, max_in, max_out, anchor)
-    check = (width, angle_window, math.radians(max_angle), margin)
+    check = (width, angle_window, math.radians(max_angle), margin, grid)
     windows = []
     # pal never chops a line into parts shorter than the label it draws
     # (Layer::chopFeaturesAtRepeatDistance): a part shorter than the label
@@ -321,11 +324,11 @@ def _candidates(layout, start: float, end: float, step: float):
 
 def _drawable(candidates, check) -> Optional[List[Point]]:
     """The cheapest candidate MapLibre draws, extended by the margin."""
-    width, angle_window, max_angle, margin = check
+    width, angle_window, max_angle, margin, grid = check
     units = TILE_UNITS / TILE_PX
     for _, _, points in sorted(candidates, key=lambda c: (c[0], c[1])):
         window = extended(points, margin)
-        line = tile_line(window)
+        line = tile_line(window, grid=grid)
         if line is None:
             continue
         if center_anchor(line, width * units, angle_window * units, max_angle) is None:

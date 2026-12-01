@@ -1602,10 +1602,11 @@ class RulesExporter:
 
     def _simplification_tolerance(self) -> float:
         """Simplification tolerance in EPSG:3857 metres: a fraction of one
-        tile unit (1/4096 of a tile) at the max zoom, so that simplification
-        never shows beyond the tiles' own coordinate rounding."""
+        tile unit (1/4096 of a tile, 1/8192 from zoom 18) at the max zoom,
+        so that simplification never shows beyond the tiles' own rounding."""
         world = 2 * math.pi * 6378137.0
-        return _DATA_SIMPLIFICATION_TOLERANCE * world / (2 ** int(self.max_zoom) * 4096)
+        return _DATA_SIMPLIFICATION_TOLERANCE * world / (
+            2 ** int(self.max_zoom) * fidelity_zoom.tile_grid(self.max_zoom))
 
     # -------------------------------------------------------------------
     # Phase 3 — parallel rule export (file → file)
@@ -3474,7 +3475,8 @@ class RulesExporter:
                         max_out=float(recipe.param("max_out", -25.0)),
                         max_angle=float(recipe.param("max_angle", 25.0)),
                         angle_window=0.6 * size * fit, anchor=float(recipe.param("anchor", 0.5)),
-                        margin=max(2.0, 0.25 * size * fit))
+                        margin=max(2.0, 0.25 * size * fit),
+                        grid=fidelity_zoom.tile_grid(self.max_zoom))
         widths: Dict[str, List[float]] = {}
 
         def advances(label: str) -> List[float]:

@@ -807,6 +807,7 @@ class QGIS2VectorTiles:
                             if materialize.color_bands_disjoint(rule.recipe)},
             min_feature_px=self.min_feature_px, small_datasets=self._small_datasets(rules or []),
             merged={lid: below for lid, (mode, below) in self.zoomed_out.items() if mode == "merged"},
+            tile_grid=fidelity_zoom.tile_grid(self.max_zoom),
         )
         self.min_zoom = generator._get_global_min_zoom()  # pylint: disable=protected-access
         return generator
