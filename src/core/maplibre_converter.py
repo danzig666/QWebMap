@@ -2230,6 +2230,7 @@ class QgisMapLibreStyleExporter:
         feature_filters: Optional[Dict[str, list]] = None,
         label_windows: Optional[set] = None,
         layer_opacities: Optional[Dict[str, float]] = None,
+        layer_blends: Optional[Dict[str, str]] = None,
         disjoint_bands: Optional[set] = None,
         view_max_zoom: Optional[int] = None,
         layer_zooms: Optional[Dict[str, Tuple[int, int]]] = None,
@@ -2299,6 +2300,8 @@ class QgisMapLibreStyleExporter:
         self.label_windows = label_windows or set()
         # Style name -> the QGIS layer's opacity (Layer Rendering), below 1.
         self.layer_opacities = layer_opacities or {}
+        # {style name: MapLibre blend} of layers with a QGIS blending mode.
+        self.layer_blends = layer_blends or {}
         # Style names of gradient / shapeburst bands that do not overlap
         # (materialize.color_bands_disjoint): filled without anti-aliased
         # outlines, which would cover the neighbouring bands.
@@ -2485,6 +2488,15 @@ class QgisMapLibreStyleExporter:
             opacity = self.layer_opacities.get(style.styleName())
             if opacity is not None:
                 self._apply_layer_opacity(self.style["layers"][first:], opacity)
+            blend = self.layer_blends.get(style.styleName())
+            if blend:
+                from .fidelity.blend import apply_blend  # pylint: disable=import-outside-toplevel
+                skipped = apply_blend(self.style["layers"][first:], blend)
+                if skipped:
+                    self.context.report(
+                        "Q2VT_BLEND_PARTIAL",
+                        f"Layer blending mode {blend}: {', '.join(skipped)} style layers (markers, "
+                        "icons) are drawn normally (the browser blends fills, lines and rasters only).")
 
     _OPACITY_PAINT = {"fill": ("fill-opacity",), "line": ("line-opacity",),
                       "circle": ("circle-opacity", "circle-stroke-opacity"),

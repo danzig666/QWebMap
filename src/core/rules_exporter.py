@@ -241,6 +241,11 @@ _WORKER_READ_PROVIDERS = frozenset({"ogr", "delimitedtext", "gpx"})
 # Temp files prefered to be parquet but in linux which not support parquet they are became gpkg.
 _TEMP_LAYER_FORMAT = 'sqlite'
 _TEMP_RULE_FORMAT = 'gpkg'
+# Export cache: an expression that reads a variable by a computed name
+# (var() of anything but one text literal) or evaluates text: which variables its
+# dataset depends on is not known, so the dataset is never reused.
+_COMPUTED_VARIABLE = re.compile(r"\b(?:eval|eval_template)\s*\(|\bvar\s*\((?!\s*'(?:[^'\\]|'')*'\s*\))",
+                                re.IGNORECASE)
 # In-memory chains (serial export): the steps of a rule group hand memory
 # layers to each other instead of temporary GeoPackages (opening and writing
 # a file cost ~15-20 ms per step; a memory step ~1 ms), and a step identical
@@ -1979,25 +1984,19 @@ class RulesExporter:
     # -------------------------------------------------------------------
     # Export cache
     # -------------------------------------------------------------------
-    def _cache_context(self, used: Optional[str] = None) -> dict:
-        """Settings every dataset depends on (besides its rule and source).
-        Of the project and global variables only those named in ``used`` (the
-        rules' expressions, as text): other plugins keep some up to date (a
-        time tracker's @time_tracker_total_minutes), which redid every layer."""
+    def _cache_context(self) -> Tuple[dict, Dict[str, Any]]:
+        """(the settings every dataset depends on besides its rule, source and
+        variables; every global and project variable: {name: plain value, or
+        export_cache.UNSTABLE when it cannot be compared}, a project variable
+        over a global one of the same name, as QGIS reads them; the layer's
+        own variables are bound into the rules as literals). Each dataset's
+        key takes only the variables its own rules read (_group_context)."""
         extent = self.extent
-        project_scope = QgsExpressionContextUtils.projectScope(QgsProject.instance())
-        global_scope = QgsExpressionContextUtils.globalScope()
-        variables = {}
-        for scope in (global_scope, project_scope):
+        values: Dict[str, Any] = {}
+        for scope in (QgsExpressionContextUtils.globalScope(),
+                      QgsExpressionContextUtils.projectScope(QgsProject.instance())):
             for name in scope.variableNames():
-                if name.startswith(("project_last_saved", "project_path", "project_home",
-                                    "project_basename", "project_filename", "user_", "_")):
-                    continue
-                if used is not None and not re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", used):
-                    continue
-                value = export_cache.stable_value(scope.variable(name))
-                if value is not export_cache.UNSTABLE:
-                    variables[name] = value
+                values[name] = export_cache.stable_value(scope.variable(name))
         operations = self._transform_context.coordinateOperations() \
             if hasattr(self._transform_context, "coordinateOperations") else {}
         return {
@@ -2007,11 +2006,31 @@ class RulesExporter:
             "ellipsoid": self._ellipsoid, "planar": self._planar,
             "units": [int(getattr(self._distance_unit, "value", self._distance_unit)),
                       int(getattr(self._area_unit, "value", self._area_unit))],
-            "variables": variables,
-            "view": map_view.used_state(used),
             "operations": {f"{k[0]}>{k[1]}" if isinstance(k, tuple) else str(k): str(v)
                            for k, v in dict(operations).items()},
-        }
+        }, values
+
+    @staticmethod
+    def _group_context(base: dict, values: Dict[str, Any], used: str) -> Tuple[Optional[dict], str]:
+        """(the context of one dataset's key: ``base`` with the variables and
+        map view state the expressions in ``used`` (its rules, as text) read,
+        whatever their names; "") or (None, why what it reads cannot be
+        known: a variable read by a computed name, or a value that cannot be
+        compared). Only what the dataset's own rules read: other plugins keep
+        some variables up to date (a time tracker's
+        @time_tracker_total_minutes), and a variable in one layer's labels
+        must not redo the other layers."""
+        if _COMPUTED_VARIABLE.search(used):
+            return None, "an expression reads variables by a computed name (var(), eval())"
+        words = set(re.findall(r"\w+", used))
+        variables = {}
+        for name in sorted(values):
+            if name in words if re.fullmatch(r"\w+", name) else \
+                    re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", used):
+                if values[name] is export_cache.UNSTABLE:
+                    return None, f"@{name} has a value that cannot be compared"
+                variables[name] = values[name]
+        return dict(base, variables=variables, view=map_view.used_state(used)), ""
 
     def _dataset_key_parts(self, src: _SourceSnapshot, grp: _RuleGroupSnapshot):
         group = {f.name: getattr(grp, f.name) for f in dataclasses.fields(grp)
@@ -2042,14 +2061,11 @@ class RulesExporter:
         reused: Dict[str, Optional[str]] = {}
         if self.cache is None:
             return reused
-        used = json.dumps([export_cache._plain(self._dataset_key_parts(sources[grp.layer_id], grp))  # pylint: disable=protected-access
-                           for grp in rule_groups if grp.layer_id in sources],
-                          ensure_ascii=False, default=repr)
-        context = self._cache_context(used)
+        base, values = self._cache_context()
         last = self.cache.last_components()
         last_context = last.get("_context") or {}
-        components = {"_context": context}
-        code, context_hash = export_cache.code_fingerprint()[:16], export_cache.part_hash(context)
+        components = {"_context": base}
+        code = export_cache.code_fingerprint()[:16]
         redone: Dict[str, set] = {}
         for grp in rule_groups:
             src = sources.get(grp.layer_id)
@@ -2060,18 +2076,29 @@ class RulesExporter:
                               else "database or web layer: changes cannot be detected")
                     redone.setdefault(f"not cached: {reason}", set()).add(grp.layer_name or grp.layer_id)
                 continue
+            source, feature_key, extra, group = self._dataset_key_parts(src, grp)
+            context, unknown = self._group_context(base, values, json.dumps(
+                export_cache._plain((source, feature_key, extra, group)),  # pylint: disable=protected-access
+                ensure_ascii=False, default=repr))
+            if context is None:  # never reused: what it depends on is not known
+                redone.setdefault(f"not cached: {unknown}", set()).add(grp.layer_name or grp.layer_id)
+                continue
             key = self._dataset_key(context, src, grp)
             self.dataset_keys[grp.output_dataset] = key
-            source, feature_key, extra, group = self._dataset_key_parts(src, grp)
-            now = {"code": code, "context": context_hash, "source": export_cache.part_hash(source),
+            now = {"code": code, "context": export_cache.part_hash(context),
+                   "variables": context["variables"], "view": context["view"],
+                   "source": export_cache.part_hash(source),
                    "key": export_cache.part_hash(feature_key),
                    "rule": export_cache.part_hash([extra, group])}
             components[grp.output_dataset] = now
             target = join(self.utils_dir, f"{grp.output_dataset}.{_TEMP_RULE_FORMAT}")
             meta = self.cache.get_dataset(key, target)
             if meta is None:
+                before = last.get(grp.output_dataset) or {}
+                context_before = dict(last_context, variables=before.get("variables") or {},
+                                      view=before.get("view"))
                 for reason in export_cache.miss_reasons(last.get(grp.output_dataset), now,
-                                                        last_context, context):
+                                                        context_before, context):
                     redone.setdefault(reason, set()).add(grp.layer_name or grp.layer_id)
                 continue
             reused[grp.output_dataset] = None if meta.get("empty") else target

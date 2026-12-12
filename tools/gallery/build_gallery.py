@@ -402,8 +402,9 @@ def qgis_render(layer, center, zoom, size, path):
     resolution = EARTH / (512 * 2 ** zoom)
     half = size / 2 * resolution
     settings = QgsMapSettings()
-    settings.setLayers([layer])
-    settings.setDestinationCrs(layer.crs())
+    layers = list(layer) if isinstance(layer, (list, tuple)) else [layer]  # (top first)
+    settings.setLayers(layers)
+    settings.setDestinationCrs(layers[0].crs())
     settings.setExtent(QgsRectangle(center[0] - half, center[1] - half, center[0] + half, center[1] + half))
     settings.setOutputSize(QSize(size, size))
     settings.setOutputDpi(96)

@@ -200,9 +200,10 @@ def test_blend_modes_become_the_same_normal_image():
 
 def test_hillshade_multiply_over_a_dem_is_published_as_shading(tmp_path):
     """The TerrainForge case: a grey hillshade in multiply mode over a colour
-    DEM (also multiply, lowest, on a white map). The hillshade tiles become
-    black with alpha 1 - grey; the DEM is drawn normally (the same over
-    white); a vector layer's blend mode is reported, not silently dropped."""
+    DEM (also multiply, lowest, on a white map). The hillshade's own tiles,
+    blended by the browser (raster-layer-blend multiply); the DEM drawn
+    normally (the same over white); the vector layer's multiply mode on its
+    fills and lines (fill-layer-blend), not reported as dropped."""
     from qgis.PyQt.QtGui import QImage, QPainter
     project, profile, parcels, dem = _project(tmp_path)
     driver = gdal.GetDriverByName("GTiff")
@@ -232,14 +233,22 @@ def test_hillshade_multiply_over_a_dem_is_published_as_shading(tmp_path):
     with open_pmtiles(os.path.join(rel, shade_href)) as archive:
         _, data = next(iter(archive.tiles()))
     px = _pixels(QImage.fromData(data))
-    assert px[..., :3].max() == 0 and 0 < px[..., 3].max() <= 255  # black shading only
+    visible = px[px[..., 3] > 0]
+    assert len(visible) and visible[:, :3].max() > 0  # its own greys, not converted
     with open_pmtiles(os.path.join(rel, dem_href)) as archive:
         _, data = next(iter(archive.tiles()))
     px = _pixels(QImage.fromData(data))
     visible = px[px[..., 3] > 0]
     assert len(visible) and visible[:, 3].min() == 255 and visible[:, :3].max() > 0  # the DEM's own colours
-    assert any("Földrészletek" in w and "multiply" in w for w in result.warnings)
-    assert not any("Hillshade" in w or "Ortofotó" in w for w in result.warnings)
+    style = json.load(open(os.path.join(rel, "style.json"), encoding="utf-8"))
+    by_layer = {(l.get("metadata") or {}).get("q2vt:raster-layer"): l for l in style["layers"]
+                if l.get("type") == "raster"}
+    assert by_layer[layer_logical_id(shade.id())]["paint"]["raster-layer-blend"] == "multiply"
+    assert "raster-layer-blend" not in by_layer[layer_logical_id(dem.id())]["paint"]  # over white: normal
+    blended = [l for l in style["layers"] if l.get("type") in ("fill", "line")
+               and (l.get("paint") or {}).get(f"{l['type']}-layer-blend") == "multiply"]
+    assert blended  # the parcels
+    assert not any("blend" in w for w in result.warnings), result.warnings
 
 
 def test_unchanged_raster_layers_are_reused_from_the_export_cache(tmp_path, monkeypatch):

@@ -54,7 +54,7 @@ RESOURCES = os.path.join(ROOT, "resources")
 ML_VIEWER = os.path.join(RESOURCES, "ml_viewer")
 WEB_VIEWER = os.path.join(RESOURCES, "web_viewer")
 # The bundled build (tools/maplibre/package.json; EXPECTED_MAPLIBRE in app.mjs).
-MAPLIBRE_VERSION = "6.14.0"
+MAPLIBRE_VERSION = "6.22.0"
 RELEASE_ID = re.compile(r"^r-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$")
 LOCK_NAME = ".q2vt-lock"
 LOCK_STALE_S = 6 * 3600
@@ -776,6 +776,8 @@ def _add_raster_layers(style: dict, bundle: ExportBundle, staging: str, progress
         layer_def = {"id": raster["styleLayerId"], "type": "raster", "source": sid,
                      "paint": {"raster-opacity": 1, "raster-fade-duration": 150},
                      "metadata": {"q2vt:raster-layer": raster["layerId"]}}
+        if raster.get("blend"):  # the QGIS layer's blending mode (fidelity.blend)
+            layer_def["paint"]["raster-layer-blend"] = raster["blend"]
         entry = entries.get(raster["layerId"], {})
         if entry.get("minZoom") is not None:
             layer_def["minzoom"] = entry["minZoom"]

@@ -676,7 +676,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.62.0**. Newest first:
+This README describes QWebMap **4.63.0**. Newest first:
+
+**4.63.0** — QGIS layer blending modes drawn in the web map (fills, lines, rasters); MapLibre 6.22; safer local exports and export-cache fixes from an outside review.
 
 **4.62.0** — badges in HTML labels (parts on a background colour drawn as in QGIS), up to 256 label parts; a finer tile grid for maps to zoom 18+; HTML line breaks and px sizes as QGIS 3.44+ draws them.
 

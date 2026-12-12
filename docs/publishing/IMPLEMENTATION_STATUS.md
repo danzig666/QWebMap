@@ -2510,3 +2510,21 @@ Reimplemented, no code copied.
   materializer quanta (tests/integration/test_tile_grid.py).
 * `covered_fill_edges`: `fill-antialias` false under a solid outline of the same tile layer, filter
   and zooms (tests/integration/test_covered_fill_edges.py).
+
+## 4.63.0 — blend modes, MapLibre 6.22, outside-review fixes
+
+* `fidelity/blend.py`: QPainter composition modes -> `*-layer-blend` (MapLibre 6.18+/6.20: fill, line,
+  raster). Converter `layer_blends` (feature rules of layers with a mode), `Q2VT_BLEND_PARTIAL` for
+  markers/labels; rendered rasters drawn normal with `raster-layer-blend` (`_raster_style_blend`;
+  multiply over white with nothing below: none), live rasters from `live_raster.paint`;
+  `_vector_blend_warnings` only for feature blending and modes without an equivalent
+  (tests/browser/test_browser_parity.py blend modes, tests/integration/test_publishing_raster.py).
+* MapLibre 6.22.0: patches 01/03/10 for `projectedCamera` (6.19) and the offset distance buffer
+  (6.20); patch 09 fits frames without the layout `icon-size` (6.18), as the converter expects.
+* Local export state v2 (`.q2vt-files.json`): committed files apart from the move in progress, a path
+  listed only once moved, pending deletions retried (kept when changed since); ZIP/MBTiles under temp
+  names, put in place after the site. Export cache: every referenced variable whatever its name, per
+  dataset group; computed `var()` / `eval` never reused (tests/integration/test_publishing_local_flat.py,
+  test_export_cache.py).
+* Known gap: expressions reading other layers (`get_feature`, `aggregate` with a layer, `overlay_*`) are
+  not part of the export cache key.
