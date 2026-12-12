@@ -2,11 +2,11 @@
 every zoom, as QGIS draws them.
 
 Stock MapLibre scales them with the tile's integer zoom
-(``transform.tileZoom``): exact at whole zooms, growing up to 2x until the
+(``projectedCamera.tileZoom``; ``transform`` before 6.19): exact at whole zooms, growing up to 2x until the
 next one (a 23 px raster line repeat drawn 27 / 32 / 37 px at x.25 / x.5 /
 x.75), and cross-fades a double-size copy after every whole zoom. Here:
 
-1. the line tile ratio is measured at the real zoom (``transform.zoom``);
+1. the line tile ratio is measured at the real zoom (``projectedCamera.zoom``);
 2. both cross-fade sides of the line programs get the same scale;
 3. patterns and dashes are sized by the line's width at the current zoom
    (``width``), not at the whole zoom (``floorwidth``, which stock MapLibre
@@ -16,11 +16,11 @@ x.75), and cross-fades a double-size copy after every whole zoom. Here:
 
 EDITS = [
     ("main", """
-function calculateTileRatio(tile, transform) {
-    return 1 / pixelsToTileUnits(tile, 1, transform.tileZoom);
+function calculateTileRatio(tile, projectedCamera) {
+    return 1 / pixelsToTileUnits(tile, 1, projectedCamera.tileZoom);
 }""", """
-function calculateTileRatio(tile, transform) {
-    return 1 / pixelsToTileUnits(tile, 1, transform.zoom);
+function calculateTileRatio(tile, projectedCamera) {
+    return 1 / pixelsToTileUnits(tile, 1, projectedCamera.zoom);
 }""", 1),
     # line-pattern: u_scale [ratio, fromScale, toScale] -> both sides toScale.
     ("main", """
@@ -44,6 +44,7 @@ function calculateTileRatio(tile, transform) {
         "u_crossfade_to": crossfade.toScale,""", 2),
     ("main", "v_linesofar=a_linesofar;v_width2=vec2(outset,inset);v_width=floorwidth;}",
      "v_linesofar=a_linesofar;v_width2=vec2(outset,inset);v_width=width;}", 1),
-    ("main", "a_linesofar*u_patternscale_a_x/floorwidth", "a_linesofar*u_patternscale_a_x/width", 2),
-    ("main", "a_linesofar*u_patternscale_b_x/floorwidth", "a_linesofar*u_patternscale_b_x/width", 2),
+    # (6.20: ``linesofar``, the distance corrected along offset lines.)
+    ("main", "linesofar*u_patternscale_a_x/floorwidth", "linesofar*u_patternscale_a_x/width", 2),
+    ("main", "linesofar*u_patternscale_b_x/floorwidth", "linesofar*u_patternscale_b_x/width", 2),
 ]

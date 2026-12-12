@@ -38,16 +38,16 @@ const lineUniforms = (context, locations) => ({
     "u_q2pass": new Uniform1f(context, locations.u_q2pass)
 });""", 1),
     ("main", """
-const lineUniformValues = (transform, tile, layer, ratioScale) => {
+const lineUniformValues = (projectedCamera, tile, layer, ratioScale) => {
     return {
-        "u_translation": calculateTranslation(transform, tile, layer),
-        "u_ratio": ratioScale / pixelsToTileUnits(tile, 1, transform.zoom)
+        "u_translation": calculateTranslation(projectedCamera, tile, layer),
+        "u_ratio": ratioScale / pixelsToTileUnits(tile, 1, projectedCamera.zoom)
     };
 };""", """
-const lineUniformValues = (transform, tile, layer, ratioScale) => {
+const lineUniformValues = (projectedCamera, tile, layer, ratioScale) => {
     return {
-        "u_translation": calculateTranslation(transform, tile, layer),
-        "u_ratio": ratioScale / pixelsToTileUnits(tile, 1, transform.zoom),
+        "u_translation": calculateTranslation(projectedCamera, tile, layer),
+        "u_ratio": ratioScale / pixelsToTileUnits(tile, 1, projectedCamera.zoom),
         "u_q2maxblend": q2MaxBlend(layer) ? Q2_MAX_BLEND_RANGE : 0,
         "u_q2pass": 0
     };
@@ -71,14 +71,14 @@ function drawLineTiles(painter, tileManager, layer, coords, frameRenderContext) 
     const q2depth = q2max ? new DepthMode(frameRenderContext.context.gl.LESS, DepthMode.ReadWrite, depthMode.range) : null;""", 1),
     ("main", """
         const stencil = frameRenderContext.stencilModeForClipping(coord);
-        program.draw(context, gl.TRIANGLES, depthMode, stencil, colorMode, CullFaceMode.disabled, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, bucket.indexBuffer, bucket.segments, layer.paint, frameRenderContext.transform.zoom, programConfiguration, bucket.layoutVertexBuffer2);""", """
+        program.draw(context, gl.TRIANGLES, depthMode, stencil, colorMode, CullFaceMode.disabled, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, bucket.indexBuffer, bucket.segments, layer.paint, frameRenderContext.projectedCamera.zoom, programConfiguration, bucket.layoutVertexBuffer2, bucket.offsetDistanceBuffer);""", """
         const stencil = frameRenderContext.stencilModeForClipping(coord);
         if (q2max) {
-            program.draw(context, gl.TRIANGLES, q2depth, stencil, ColorMode.disabled, CullFaceMode.disabled, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, bucket.indexBuffer, bucket.segments, layer.paint, frameRenderContext.transform.zoom, programConfiguration, bucket.layoutVertexBuffer2);
+            program.draw(context, gl.TRIANGLES, q2depth, stencil, ColorMode.disabled, CullFaceMode.disabled, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, bucket.indexBuffer, bucket.segments, layer.paint, frameRenderContext.projectedCamera.zoom, programConfiguration, bucket.layoutVertexBuffer2, bucket.offsetDistanceBuffer);
             uniformValues = extend({}, uniformValues, { "u_q2pass": Q2_MAX_BLEND_STEP });
-            program.draw(context, gl.TRIANGLES, q2depth, stencil, colorMode, CullFaceMode.disabled, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, bucket.indexBuffer, bucket.segments, layer.paint, frameRenderContext.transform.zoom, programConfiguration, bucket.layoutVertexBuffer2);
+            program.draw(context, gl.TRIANGLES, q2depth, stencil, colorMode, CullFaceMode.disabled, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, bucket.indexBuffer, bucket.segments, layer.paint, frameRenderContext.projectedCamera.zoom, programConfiguration, bucket.layoutVertexBuffer2, bucket.offsetDistanceBuffer);
             firstTile = false;
             continue;
         }
-        program.draw(context, gl.TRIANGLES, depthMode, stencil, colorMode, CullFaceMode.disabled, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, bucket.indexBuffer, bucket.segments, layer.paint, frameRenderContext.transform.zoom, programConfiguration, bucket.layoutVertexBuffer2);""", 1),
+        program.draw(context, gl.TRIANGLES, depthMode, stencil, colorMode, CullFaceMode.disabled, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, bucket.indexBuffer, bucket.segments, layer.paint, frameRenderContext.projectedCamera.zoom, programConfiguration, bucket.layoutVertexBuffer2, bucket.offsetDistanceBuffer);""", 1),
 ]

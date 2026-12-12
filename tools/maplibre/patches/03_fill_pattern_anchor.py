@@ -25,10 +25,10 @@ units.
 
 EDITS = [
     ("main", """
-function patternUniformValues(crossfade, transform, tile) {
-    const tileRatio = 1 / pixelsToTileUnits(tile, 1, transform.tileZoom);
+function patternUniformValues(crossfade, projectedCamera, tile) {
+    const tileRatio = 1 / pixelsToTileUnits(tile, 1, projectedCamera.tileZoom);
     const numTiles = Math.pow(2, tile.tileID.overscaledZ);
-    const tileSizeAtNearestZoom = tile.tileSize * Math.pow(2, transform.tileZoom) / numTiles;
+    const tileSizeAtNearestZoom = tile.tileSize * Math.pow(2, projectedCamera.tileZoom) / numTiles;
     const pixelX = tileSizeAtNearestZoom * (tile.tileID.canonical.x + tile.tileID.wrap * numTiles);
     const pixelY = tileSizeAtNearestZoom * tile.tileID.canonical.y;
     return {
@@ -44,7 +44,8 @@ function patternUniformValues(crossfade, transform, tile) {
         "u_pixel_coord_lower": [pixelX & 65535, pixelY & 65535]
     };
 }""", """
-function patternUniformValues(crossfade, transform, tile, layer, pixelRatio) {
+function patternUniformValues(crossfade, projectedCamera, tile, layer, pixelRatio) {
+    const transform = projectedCamera;
     const metadata = layer && layer.metadata || {};
     const screen = !!metadata["q2vt:screen-pattern"];
     const patternZoom = metadata["q2vt:pattern-zoom"];
@@ -101,21 +102,23 @@ function patternUniformValues(crossfade, transform, tile, layer, pixelRatio) {
 }""", 1),
     # The fill and fill outline programs pass their style layer and pixel ratio.
     ("main", """
-const fillPatternUniformValues = (transform, crossfade, tile, translate, isSdfPattern) => extend(patternUniformValues(crossfade, transform, tile), {""", """
-const fillPatternUniformValues = (transform, crossfade, tile, translate, isSdfPattern, layer, pixelRatio) => extend(patternUniformValues(crossfade, transform, tile, layer, pixelRatio), {""", 1),
+const fillPatternUniformValues = (projectedCamera, crossfade, tile, translate, isSdfPattern) => ({
+    ...patternUniformValues(crossfade, projectedCamera, tile),""", """
+const fillPatternUniformValues = (projectedCamera, crossfade, tile, translate, isSdfPattern, layer, pixelRatio) => ({
+    ...patternUniformValues(crossfade, projectedCamera, tile, layer, pixelRatio),""", 1),
     ("main", """
-const fillOutlinePatternUniformValues = (transform, crossfade, tile, translate, isSdfPattern) => fillPatternUniformValues(transform, crossfade, tile, translate, isSdfPattern);""", """
-const fillOutlinePatternUniformValues = (transform, crossfade, tile, translate, isSdfPattern, layer, pixelRatio) => fillPatternUniformValues(transform, crossfade, tile, translate, isSdfPattern, layer, pixelRatio);""", 1),
+const fillOutlinePatternUniformValues = (projectedCamera, crossfade, tile, translate, isSdfPattern) => fillPatternUniformValues(projectedCamera, crossfade, tile, translate, isSdfPattern);""", """
+const fillOutlinePatternUniformValues = (projectedCamera, crossfade, tile, translate, isSdfPattern, layer, pixelRatio) => fillPatternUniformValues(projectedCamera, crossfade, tile, translate, isSdfPattern, layer, pixelRatio);""", 1),
     ("main", """
-            uniformValues = image ? fillPatternUniformValues(transform, crossfade, tile, translateForUniforms, isSdfPattern) : fillUniformValues(translateForUniforms);""", """
-            uniformValues = image ? fillPatternUniformValues(transform, crossfade, tile, translateForUniforms, isSdfPattern, layer, frameRenderContext.data.pixelRatio) : fillUniformValues(translateForUniforms);""", 1),
+            uniformValues = image ? fillPatternUniformValues(projectedCamera, crossfade, tile, translateForUniforms, isSdfPattern) : fillUniformValues(translateForUniforms);""", """
+            uniformValues = image ? fillPatternUniformValues(projectedCamera, crossfade, tile, translateForUniforms, isSdfPattern, layer, frameRenderContext.data.pixelRatio) : fillUniformValues(translateForUniforms);""", 1),
     ("main", """
-            uniformValues = programName === "fillOutlinePattern" && image ? fillOutlinePatternUniformValues(transform, crossfade, tile, translateForUniforms, isSdfPattern) : fillOutlineUniformValues(translateForUniforms);""", """
-            uniformValues = programName === "fillOutlinePattern" && image ? fillOutlinePatternUniformValues(transform, crossfade, tile, translateForUniforms, isSdfPattern, layer, frameRenderContext.data.pixelRatio) : fillOutlineUniformValues(translateForUniforms);""", 1),
+            uniformValues = programName === "fillOutlinePattern" && image ? fillOutlinePatternUniformValues(projectedCamera, crossfade, tile, translateForUniforms, isSdfPattern) : fillOutlineUniformValues(translateForUniforms);""", """
+            uniformValues = programName === "fillOutlinePattern" && image ? fillOutlinePatternUniformValues(projectedCamera, crossfade, tile, translateForUniforms, isSdfPattern, layer, frameRenderContext.data.pixelRatio) : fillOutlineUniformValues(translateForUniforms);""", 1),
     # Each vertex's feature anchor (patch 04) as a second vertex buffer.
     ("main", """
-        program.draw(context, drawMode, depthMode, stencil, colorMode, CullFaceMode.backCCW, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, indexBuffer, segments, layer.paint, frameRenderContext.transform.zoom, programConfiguration);""", """
-        program.draw(context, drawMode, depthMode, stencil, colorMode, CullFaceMode.backCCW, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, indexBuffer, segments, layer.paint, frameRenderContext.transform.zoom, programConfiguration, image && bucket.q2anchorBuffer || void 0);""", 1),
+        program.draw(context, drawMode, depthMode, stencil, colorMode, CullFaceMode.backCCW, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, indexBuffer, segments, layer.paint, frameRenderContext.projectedCamera.zoom, programConfiguration);""", """
+        program.draw(context, drawMode, depthMode, stencil, colorMode, CullFaceMode.backCCW, uniformValues, terrainData, projectionData, layer.id, bucket.layoutVertexBuffer, indexBuffer, segments, layer.paint, frameRenderContext.projectedCamera.zoom, programConfiguration, image && bucket.q2anchorBuffer || void 0);""", 1),
     # Uniforms of both pattern programs.
     ("main", """
     "u_sdf_pattern": new Uniform1i(context, locations.u_sdf_pattern),
