@@ -57,6 +57,7 @@ from .utils.zoom_levels import ZoomLevels
 from .core.fidelity import materialize
 from .core.fidelity import zoom as fidelity_zoom
 from .core.fidelity import map_view
+from .core.fidelity.blend import layer_blend
 from .core.fidelity import tile_budget
 from .core.fidelity.zoom import fit_zoom
 from .core.rules_flattener import RulesFlattener
@@ -915,6 +916,10 @@ class QGIS2VectorTiles:
             layer_opacities={rule.rule.description(): rule.layer.opacity() for rule in rules or []
                              if rule.layer is not None and rule.get_attr("t") == 0
                              and rule.layer.opacity() < 1.0},
+            # QGIS layer blending modes (features, not labels, as QGIS blends them).
+            layer_blends={rule.rule.description(): blend for rule in rules or []
+                          if rule.layer is not None and rule.get_attr("t") == 0
+                          for blend in [layer_blend(rule.layer)] if blend},
             view_max_zoom=self.view_max_zoom,
             layer_zooms=self._layer_zooms(rules or []),
         )

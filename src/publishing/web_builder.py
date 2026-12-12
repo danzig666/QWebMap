@@ -776,6 +776,8 @@ def _add_raster_layers(style: dict, bundle: ExportBundle, staging: str, progress
         layer_def = {"id": raster["styleLayerId"], "type": "raster", "source": sid,
                      "paint": {"raster-opacity": 1, "raster-fade-duration": 150},
                      "metadata": {"q2vt:raster-layer": raster["layerId"]}}
+        if raster.get("blend"):  # the QGIS layer's blending mode (fidelity.blend)
+            layer_def["paint"]["raster-layer-blend"] = raster["blend"]
         entry = entries.get(raster["layerId"], {})
         if entry.get("minZoom") is not None:
             layer_def["minzoom"] = entry["minZoom"]

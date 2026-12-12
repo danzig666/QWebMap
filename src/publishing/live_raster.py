@@ -165,6 +165,10 @@ def paint(layer) -> Dict[str, float]:
     except Exception:  # pylint: disable=broad-except
         opacity = 1.0
     out["raster-opacity"] = round(max(0.0, min(1.0, opacity)), 3)
+    from ..core.fidelity.blend import layer_blend  # pylint: disable=import-outside-toplevel
+    blend = layer_blend(layer)
+    if blend:  # the layer's blending mode, drawn by the browser
+        out["raster-layer-blend"] = blend
     try:
         hue = layer.hueSaturationFilter()
         grey = bool(int(getattr(hue.grayscaleMode(), "value", hue.grayscaleMode())))

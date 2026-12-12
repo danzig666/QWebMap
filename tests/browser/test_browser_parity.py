@@ -62,7 +62,10 @@ def _compare(tmp_path, layer, metric="near", center=CENTER, zoom_range=(15, 17),
     zoom_range = zooms or zoom_range
     zoom = ZOOM if zoom is None else zoom  # read now: tests patch the module's ZOOM
     from q2vt_plugin.src.qgis2vectortiles import QGIS2VectorTiles  # pylint: disable=import-error
-    reset_project(layer)
+    if isinstance(layer, (list, tuple)):  # several layers, top first
+        reset_project(*reversed(layer))
+    else:
+        reset_project(layer)
     half = SIZE / 2 * gallery.EARTH / (512 * 2 ** zoom)
     extent = QgsRectangle(center[0] - 2 * half, center[1] - 2 * half,
                           center[0] + 2 * half, center[1] + 2 * half)
@@ -2090,3 +2093,35 @@ def test_html_badges_are_drawn_as_in_qgis(tmp_path, text):
     for qgis, browser in zip(boxes["qgis"], boxes["browser"]):
         # The same size and place (within a few px: glyph metrics differ).
         assert all(abs(a - b) <= 4 for a, b in zip(qgis, browser)), boxes
+
+
+@pytest.mark.parametrize("mode, name", [("CompositionMode_Multiply", "multiply"),
+                                        ("CompositionMode_Screen", "screen"),
+                                        ("CompositionMode_Darken", "darken")])
+def test_layer_blend_modes_are_drawn_as_in_qgis(tmp_path, mode, name):
+    """A layer's blending mode (QGIS: the layer composited onto those below)
+    drawn by the browser (fill-layer-blend): the colour where the layers
+    overlap matches QGIS."""
+    from qgis.PyQt.QtGui import QPainter
+    from qgis.core import QgsFeature, QgsGeometry, QgsVectorLayer, QgsSingleSymbolRenderer, QgsFillSymbol
+    layers = []
+    for index, (dx, color) in enumerate(((-60, "255,200,0"), (60, "0,120,255"))):
+        memory = QgsVectorLayer("Polygon?crs=EPSG:3857", f"square{index}", "memory")
+        feature = QgsFeature()
+        x0, y0 = CENTER[0] + dx - 90, CENTER[1] - 90
+        feature.setGeometry(QgsGeometry.fromWkt(
+            f"POLYGON(({x0} {y0},{x0 + 180} {y0},{x0 + 180} {y0 + 180},{x0} {y0 + 180},{x0} {y0}))"))
+        memory.dataProvider().addFeature(feature)
+        layer = to_geopackage(memory, str(tmp_path / f"square{index}.gpkg"))
+        layer.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol.createSimple(
+            {"color": color, "outline_style": "no"})))
+        layers.append(layer)
+    layers[1].setBlendMode(getattr(QPainter.CompositionMode, mode))
+    _compare(tmp_path, [layers[1], layers[0]])  # the blended square on top
+    from PIL import Image
+    pixel = (SIZE // 2, SIZE // 2)  # inside both squares
+    qgis = Image.open(str(tmp_path / "v_qgis.png")).convert("RGB").getpixel(pixel)
+    browser = Image.open(str(tmp_path / "v_browser.png")).convert("RGB").getpixel(pixel)
+    style = json.load(open(next(p for p in (tmp_path / "out").rglob("style.json")), encoding="utf-8"))
+    assert any((l.get("paint") or {}).get("fill-layer-blend") == name for l in style["layers"])
+    assert all(abs(a - b) <= 6 for a, b in zip(qgis, browser)), (name, qgis, browser)

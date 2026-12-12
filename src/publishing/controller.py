@@ -911,7 +911,8 @@ def _render_rasters(project, profile, configs, plans, work_dir, progress, warnin
                       f"{descriptor.size_bytes / 1e6:.1f} MB ({tile_format(config.raster_format)})")
         out.append({"layerId": lid, "sourceId": raster_source_id(lid),
                     "styleLayerId": raster_style_layer_id(lid), "path": descriptor.path,
-                    "descriptor": descriptor, "tileSize": 256})
+                    "descriptor": descriptor, "tileSize": 256,
+                    "blend": _raster_style_blend(project, profile, layer)})
     return out
 
 
@@ -955,7 +956,7 @@ def _render_vector_images(project, profile, vector_profile, extent_3857, work_di
         out.append({"layerId": logical, "sourceId": raster_source_id(logical),
                     "styleLayerId": raster_style_layer_id(logical), "path": descriptor.path,
                     "descriptor": descriptor, "tileSize": 256, "styleMaxZoom": int(below),
-                    "image": True})
+                    "image": True, "blend": _raster_style_blend(project, profile, layer)})
     return out
 
 
@@ -1008,20 +1009,22 @@ def _cached_raster(cache, project, layer, config, plan, blend: str, output: str,
 
 
 def _raster_blend(project, profile, layer, mode: str, warnings: List[str]) -> str:
-    """How a raster layer's QGIS blend mode is drawn in the browser (which has
-    none): "multiply" / "screen" are converted to an equivalent normal image
-    (raster_tiles.blend_to_alpha). A multiply layer with nothing published
-    below it on a white map background is the same as normal."""
-    if mode == "normal":
-        return "normal"
-    if mode in ("multiply", "screen"):
-        if mode == "multiply" and not _published_below(project, profile, layer) \
-                and project.backgroundColor().name().lower() == "#ffffff":
-            return "normal"
-        return mode
-    warnings.append(f'Raster layer "{layer.name()}": the {mode} blend mode has no web equivalent; '
-                    "it is drawn as normal.")
+    """How a raster layer's tiles are rendered for its QGIS blend mode: always
+    as a normal image now - the browser blends it (_raster_style_blend,
+    MapLibre raster-layer-blend), exactly, colour rasters too."""
     return "normal"
+
+
+def _raster_style_blend(project, profile, layer) -> Optional[str]:
+    """The ``raster-layer-blend`` of a raster layer's QGIS blend mode; None
+    for normal, and for a multiply layer with nothing published below it on a
+    white map (the same as normal)."""
+    from ..core.fidelity.blend import layer_blend  # pylint: disable=import-outside-toplevel
+    blend = layer_blend(layer)
+    if blend == "multiply" and not _published_below(project, profile, layer) \
+            and project.backgroundColor().name().lower() == "#ffffff":
+        return None
+    return blend
 
 
 def _published_below(project, profile, layer) -> bool:
@@ -1036,21 +1039,24 @@ def _published_below(project, profile, layer) -> bool:
 
 
 def _vector_blend_warnings(project, profile) -> List[str]:
-    """Vector layers drawn with a blend mode: the browser draws them normally."""
+    """Vector layers with a blend mode the browser cannot draw: the feature
+    blending mode (between the layer's own features) and layer modes without
+    a web equivalent. (Layer modes are drawn by the browser: fidelity.blend.)"""
     from qgis.core import QgsVectorLayer  # pylint: disable=import-outside-toplevel
-    from .raster_tiles import blend_name  # pylint: disable=import-outside-toplevel
+    from ..core.fidelity.blend import MAPLIBRE_BLEND, mode_int  # pylint: disable=import-outside-toplevel
+    from .raster_tiles import BLEND_NAMES, blend_name  # pylint: disable=import-outside-toplevel
     out = []
     for config in profile.layers:
         layer = project.mapLayer(config.layer_id)
         if not config.included or not isinstance(layer, QgsVectorLayer):
             continue
-        modes = {blend_name(layer)}
-        try:
-            feature_mode = int(getattr(layer.featureBlendMode(), "value", layer.featureBlendMode()))
-            modes.add("normal" if feature_mode == 0 else f"feature {feature_mode}")
-        except (AttributeError, TypeError, ValueError):
-            pass
-        modes.discard("normal")
+        modes = set()
+        mode = mode_int(layer.blendMode())
+        if mode not in (0, None) and mode not in MAPLIBRE_BLEND:
+            modes.add(blend_name(layer))
+        feature_mode = mode_int(layer.featureBlendMode()) if hasattr(layer, "featureBlendMode") else None
+        if feature_mode not in (0, None):
+            modes.add(f"feature blending {BLEND_NAMES.get(feature_mode, feature_mode)}")
         if modes:
             out.append(f'Layer "{layer.name()}": its blend mode ({", ".join(sorted(modes))}) has no web '
                        "equivalent; it is drawn as normal (opacity is kept).")

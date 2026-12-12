@@ -161,6 +161,8 @@ CODES: Dict[str, CodeInfo] = {
         "2.5D buildings, the viewer's 3D buildings option)."),
     "Q2VT_UNSUPPORTED_EFFECT": CodeInfo(
         Severity.WARNING, "Paint effect or blend mode is ignored in the web style"),
+    "Q2VT_BLEND_PARTIAL": CodeInfo(
+        Severity.INFO, "Layer blending mode applied to fills and lines only; markers drawn normally"),
     "Q2VT_ELSE_NESTED_SIBLINGS": CodeInfo(
         Severity.WARNING, "ELSE rule approximated: sibling rules have nested children",
         "The ELSE condition uses sibling filters only."),
