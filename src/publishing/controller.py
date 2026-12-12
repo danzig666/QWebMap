@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -650,7 +651,7 @@ def export_local(project, profile: PublicationProfile, extent_3857, feedback=Non
             result.zip_path = write_zip(release.release_dir, os.path.join(
                 os.path.dirname(publication_dir), f"{profile.slug}.zip"))
         if flat:
-            flatten_release(release, publication_dir, progress)
+            result.warnings.extend(flatten_release(release, publication_dir, progress))
         for warning in bundle.warnings:
             result.warnings.append(warning)
         return result
@@ -709,44 +710,81 @@ def _fs_name(rel: str) -> str:
     return os.path.normcase(name).lower() if os.name == "nt" or sys.platform == "darwin" else name
 
 
-def _flat_state(path: str) -> set:
-    """The files an earlier unversioned export wrote (its state file), only
-    safe relative paths outside releases/; anything unreadable: none."""
+def _read_flat_state(path: str) -> dict:
+    """The state file of the unversioned export in the folder:
+    ``{"release": id or "", "files": {path: identity}, "deletions": {path:
+    identity}}``. ``files``: the files QWebMap wrote there (moved into place:
+    a path counts only once its move succeeded); ``deletions``: files of an
+    earlier export that could not be removed, tried again by the next one.
+    An identity is ``[size, mtime ns]`` of the file as QWebMap left it (None:
+    a state file of 4.62 or earlier, which had none). Only safe relative
+    paths outside releases/; anything unreadable: nothing."""
+    out = {"release": "", "files": {}, "deletions": {}}
     try:
         with open(path, encoding="utf-8") as handle:
             state = json.load(handle)
     except (OSError, ValueError):
-        return set()
-    files = state.get("files") if isinstance(state, dict) and state.get("format") == "qwebmap-local-files" \
-        else None
-    if not isinstance(files, list):
-        return set()
-    out = set()
-    for rel in files:
-        if not isinstance(rel, str) or rel == FLAT_STATE or rel.split("/")[0] == "releases":
-            continue
-        try:
-            out.add(safe_relative_path(rel))
-        except PublishingError:
-            continue
+        return out
+    if not isinstance(state, dict) or state.get("format") != "qwebmap-local-files":
+        return out
+    release_id = state.get("release")
+    out["release"] = release_id if isinstance(release_id, str) and RELEASE_ID.match(release_id) else ""
+    identities = state.get("identity") if isinstance(state.get("identity"), dict) else {}
+    deletions = state.get("deletions") if isinstance(state.get("deletions"), dict) else {}
+    files = state.get("files") if isinstance(state.get("files"), list) else []
+    for key, listed, ids in (("files", files, identities), ("deletions", list(deletions), deletions)):
+        for rel in listed:
+            if not isinstance(rel, str) or rel == FLAT_STATE or rel.split("/")[0] == "releases":
+                continue
+            try:
+                safe = safe_relative_path(rel)
+            except PublishingError:
+                continue
+            identity = ids.get(rel)
+            valid = isinstance(identity, list) and len(identity) == 2 \
+                and all(isinstance(v, int) and not isinstance(v, bool) for v in identity)
+            out[key][safe] = list(identity) if valid else None
     return out
+
+
+def _flat_state(path: str) -> set:
+    """The files an earlier unversioned export wrote (its state file)."""
+    return set(_read_flat_state(path)["files"])
 
 
 def _flat_release(path: str) -> str:
     """The release id the state file names, "" when none is valid."""
-    try:
-        with open(path, encoding="utf-8") as handle:
-            release_id = json.load(handle).get("release")
-    except (OSError, ValueError, AttributeError):
-        return ""
-    return release_id if isinstance(release_id, str) and RELEASE_ID.match(release_id) else ""
+    return _read_flat_state(path)["release"]
 
 
-def _write_flat_state(state_path: str, release_id: str, files) -> None:
+def _write_flat_state(state_path: str, release_id: str, files: Dict[str, Optional[list]],
+                      deletions: Optional[Dict[str, Optional[list]]] = None, complete: bool = True) -> None:
     tmp = state_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump({"format": "qwebmap-local-files", "release": release_id, "files": list(files)}, handle)
+        json.dump({"format": "qwebmap-local-files", "version": 2, "release": release_id,
+                   "complete": complete, "files": sorted(files),
+                   "identity": {rel: files[rel] for rel in sorted(files) if files[rel] is not None},
+                   "deletions": {rel: (deletions or {})[rel] for rel in sorted(deletions or {})}}, handle)
     os.replace(tmp, state_path)
+
+
+def _identity(path: str) -> Optional[list]:
+    """[size, mtime ns] of the regular file at ``path``; None: none there
+    (missing, a folder, a link)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return [info.st_size, info.st_mtime_ns] if stat.S_ISREG(info.st_mode) else None
+
+
+def _unchanged(recorded: Optional[list], now: Optional[list]) -> bool:
+    """The file is still the one QWebMap left there: same size, same time
+    (2 s apart at most: FAT, network shares). An entry without identity (a
+    4.62 state file): any regular file."""
+    if now is None:
+        return False
+    return recorded is None or (now[0] == recorded[0] and abs(now[1] - recorded[1]) <= 2_000_000_000)
 
 
 def _replace(source: str, target: str, waits=(0.2, 0.5, 1.0, 2.0)) -> None:
@@ -762,49 +800,107 @@ def _replace(source: str, target: str, waits=(0.2, 0.5, 1.0, 2.0)) -> None:
             time.sleep(wait)
 
 
-def flatten_release(release, publication_dir: str, progress=None) -> None:
+def _names(paths, limit: int = 5) -> str:
+    paths = sorted(paths)
+    return ", ".join(paths[:limit]) + (f" and {len(paths) - limit} more" if len(paths) > limit else "")
+
+
+def flatten_release(release, publication_dir: str, progress=None) -> List[str]:
     """Local output without versions: the release's site (a whole site with
     its own index.html, as in the offline ZIP) moves straight into
-    ``publication_dir``, replacing the previous export's files. Only files
-    listed in the folder's state file (written by an earlier export) are
-    removed; anything else there stays, earlier ``releases/`` versions too."""
+    ``publication_dir``, replacing the previous export's files. Returns the
+    warnings for the user.
+
+    Only files QWebMap wrote there (listed in the folder's state file, each
+    once its move succeeded, with its size and time) are removed when the
+    next export no longer has them; anything else stays, earlier
+    ``releases/`` versions too. A file that could not be removed (in use)
+    stays listed and is removed by a later export, unless someone has
+    replaced it meanwhile (another size or time): then it is kept."""
     site = release.release_dir
     files = walk_files(site)
     state_path = os.path.join(publication_dir, FLAT_STATE)
-    previous = _flat_state(state_path)
+    state = _read_flat_state(state_path)
+    owned: Dict[str, Optional[list]] = state["files"]
+    deletions: Dict[str, Optional[list]] = state["deletions"]
+    warnings: List[str] = []
     # The release an earlier move was moving: still there when that move
     # failed on its release.json (recover() keeps a release that has one).
-    moved = _flat_release(state_path)
+    moved = state["release"]
     if moved and moved != release.release_id:
         shutil.rmtree(os.path.join(publication_dir, "releases", moved), ignore_errors=True)
     entry = "index.html"
-    # Old and new files listed before any is moved: after a move that failed
-    # part-way the next export still removes what this one wrote.
-    _write_flat_state(state_path, release.release_id, sorted(previous | set(files)))
-    # release.json first (the release, incomplete now, is removed by
-    # recover()), the entry page last.
-    for rel in sorted(files, key=lambda r: (r == entry, r != "release.json")):
-        target = os.path.join(publication_dir, *rel.split("/"))
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        _replace(os.path.join(site, *rel.split("/")), target)
+
+    def target(rel):
+        return os.path.join(publication_dir, *rel.split("/"))
+
     # Compared as the file system does (Windows, macOS: no case; Windows:
-    # no trailing dots or spaces): never the file just written.
-    written = {_fs_name(rel) for rel in files}
-    stale = sorted(rel for rel in previous if _fs_name(rel) not in written)
-    for rel in stale:
+    # no trailing dots or spaces).
+    known = {_fs_name(rel) for rel in owned}
+    replaced = [rel for rel in files if _fs_name(rel) not in known and os.path.lexists(target(rel))]
+    # The committed list, unchanged, naming the release being moved (removed
+    # by the next export when this move fails on its release.json); each
+    # file is added once it is in place.
+    _write_flat_state(state_path, release.release_id, owned, deletions, complete=False)
+    try:
+        # release.json first (the release, incomplete now, is removed by
+        # recover()), the entry page last.
+        for rel in sorted(files, key=lambda r: (r == entry, r != "release.json")):
+            os.makedirs(os.path.dirname(target(rel)), exist_ok=True)
+            _replace(os.path.join(site, *rel.split("/")), target(rel))
+            name = _fs_name(rel)
+            for listed in [p for p in list(owned) + list(deletions) if _fs_name(p) == name]:
+                owned.pop(listed, None)
+                deletions.pop(listed, None)
+            owned[rel] = _identity(target(rel))  # QWebMap's now (also a file that was not before)
+    except BaseException:
         try:
-            os.remove(os.path.join(publication_dir, *rel.split("/")))
+            _write_flat_state(state_path, release.release_id, owned, deletions, complete=False)
         except OSError:
-            pass
-    for rel in stale:  # folders left empty by the removed files
-        folder = os.path.dirname(os.path.join(publication_dir, *rel.split("/")))
+            pass  # the earlier list stays: files moved since are not removed by QWebMap (kept)
+        raise
+    if replaced:
+        warnings.append(f"Replaced {len(replaced)} files in the folder that an earlier export had not "
+                        f"written: {_names(replaced)}.")
+    written = {_fs_name(rel) for rel in files}
+    stale = sorted({rel for rel in list(owned) + list(deletions) if _fs_name(rel) not in written})
+    removed, failed, changed = [], {}, []
+    for rel in stale:
+        recorded = owned.pop(rel) if rel in owned else deletions.get(rel)
+        deletions.pop(rel, None)
+        now = _identity(target(rel))
+        if now is None and not os.path.lexists(target(rel)):
+            continue  # already gone
+        if not _unchanged(recorded, now):
+            changed.append(rel)  # replaced by someone since: not QWebMap's
+            continue
+        try:
+            os.remove(target(rel))
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            failed[rel] = (recorded, error)
+            continue
+        removed.append(rel)
+    for rel in removed:  # folders left empty by the removed files
+        folder = os.path.dirname(target(rel))
         while os.path.abspath(folder) != os.path.abspath(publication_dir):
             try:
                 os.rmdir(folder)
             except OSError:
                 break
             folder = os.path.dirname(folder)
-    _write_flat_state(state_path, release.release_id, files)
+    deletions.update({rel: recorded for rel, (recorded, _) in failed.items()})
+    _write_flat_state(state_path, release.release_id, owned, deletions)
+    if failed:
+        named = "; ".join(f"{rel}: {error.strerror or error}" for rel, (_, error) in sorted(failed.items())[:5])
+        warnings.append(f"{len(failed)} files of the previous export could not be deleted from the folder "
+                        f"({named}{'; ...' if len(failed) > 5 else ''}). They stay listed in {FLAT_STATE} "
+                        "and the next export tries again; delete them by hand if the folder is "
+                        "served as it is.")
+    if changed:
+        warnings.append(f"Kept {len(changed)} files of an earlier export that were changed since it "
+                        f"wrote them: {_names(changed)}. QWebMap no longer removes them.")
     shutil.rmtree(site, ignore_errors=True)
     releases = os.path.join(publication_dir, "releases")
     try:
@@ -813,9 +909,13 @@ def flatten_release(release, publication_dir: str, progress=None) -> None:
         if progress is not None and os.path.isdir(releases):
             progress.info("Earlier versions are still in the releases folder; delete it if they "
                           "are not needed (the map no longer uses them).")
+    if progress is not None:
+        for warning in warnings:
+            progress.info(warning)
     release.release_dir = publication_dir
     release.entry = entry
     release.publication_dir = publication_dir
+    return warnings
 
 
 def _live_rasters(project, configs, extent_3857, progress) -> Tuple[List[dict], list]:
