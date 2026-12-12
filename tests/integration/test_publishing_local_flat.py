@@ -330,3 +330,52 @@ def test_a_file_already_gone_is_not_a_failure(tmp_path):
     (pub / "old.json").unlink()
     assert _flat_export(tmp_path, 2, []) == []
 
+
+def test_a_failed_site_move_leaves_the_zip_and_mbtiles_of_the_previous_export(tmp_path, monkeypatch):
+    """Audit: the ZIP (and the MBTiles copy) were written before the site was
+    moved into the folder: after a failed move the ZIP held the new release
+    and the folder the old one."""
+    import hashlib
+    import zipfile
+    from publishing import controller
+    from q2vt_fixtures import reset_project
+    project = reset_project()
+    parcels = _parcels(str(tmp_path / "parcels.gpkg"))
+    project.addMapLayer(parcels)
+    profile = _profile(parcels, tmp_path)
+    profile.output.archive, profile.output.zip = "both", True
+    first = controller.export_local(project, profile, EXTENT)
+
+    def released(zip_path):
+        with zipfile.ZipFile(zip_path) as archive:
+            return json.loads(archive.read("manifest.json"))["releaseId"]
+
+    def site_release():
+        return json.load(open(os.path.join(first.publication_dir, "manifest.json"), encoding="utf-8"))["releaseId"]
+
+    def digest(path):
+        return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+    assert released(first.zip_path) == site_release() == first.release.release_id
+    mbtiles = digest(first.mbtiles_copy)
+    profile.title = "Teszt (új)"
+    parcels.startEditing()
+    feature = next(parcels.getFeatures())
+    parcels.changeAttributeValue(feature.id(), parcels.fields().indexOf("hrsz"), "EDITED-9")
+    assert parcels.commitChanges()
+
+    def failing(source, target):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(controller, "_replace", failing)
+    with pytest.raises(PermissionError):
+        controller.export_local(project, profile, EXTENT)
+    monkeypatch.undo()
+    assert released(first.zip_path) == site_release() == first.release.release_id
+    assert digest(first.mbtiles_copy) == mbtiles
+    base = os.path.dirname(first.publication_dir)
+    assert sorted(n for n in os.listdir(base) if n.startswith("arlo-teszt.")) == \
+        ["arlo-teszt.mbtiles", "arlo-teszt.zip"]
+    third = controller.export_local(project, profile, EXTENT)
+    assert released(third.zip_path) == site_release() == third.release.release_id != first.release.release_id
+    assert digest(third.mbtiles_copy) != mbtiles

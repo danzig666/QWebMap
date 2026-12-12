@@ -643,15 +643,28 @@ def export_local(project, profile: PublicationProfile, extent_3857, feedback=Non
                              records.path, dict(records.counts), list(release.warnings))
         # The MBTiles ("MBTiles only": the site is built too, for the preview)
         # and the ZIP next to the folder, one of each: replaced by each export.
-        if profile.output.archive in ("both", "mbtiles") and bundle.has_vector_tiles:
-            result.mbtiles_copy = os.path.join(os.path.dirname(publication_dir), f"{profile.slug}.mbtiles")
-            shutil.copyfile(bundle.mbtiles_path, result.mbtiles_copy + ".tmp")
-            os.replace(result.mbtiles_copy + ".tmp", result.mbtiles_copy)
-        if profile.output.zip:
-            result.zip_path = write_zip(release.release_dir, os.path.join(
-                os.path.dirname(publication_dir), f"{profile.slug}.zip"))
-        if flat:
-            result.warnings.extend(flatten_release(release, publication_dir, progress))
+        # Written under temporary names and put in place only once the site
+        # is (a failed move of the site leaves both of the previous export).
+        staged = []
+        try:
+            if profile.output.archive in ("both", "mbtiles") and bundle.has_vector_tiles:
+                result.mbtiles_copy = os.path.join(os.path.dirname(publication_dir), f"{profile.slug}.mbtiles")
+                shutil.copyfile(bundle.mbtiles_path, result.mbtiles_copy + ".tmp")
+                staged.append((result.mbtiles_copy + ".tmp", result.mbtiles_copy))
+            if profile.output.zip:
+                result.zip_path = os.path.join(os.path.dirname(publication_dir), f"{profile.slug}.zip")
+                staged.append((write_zip(release.release_dir, result.zip_path + ".new"), result.zip_path))
+            if flat:
+                result.warnings.extend(flatten_release(release, publication_dir, progress))
+            while staged:
+                _replace(*staged[0])
+                staged.pop(0)
+        finally:
+            for tmp, _ in staged:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
         for warning in bundle.warnings:
             result.warnings.append(warning)
         return result
