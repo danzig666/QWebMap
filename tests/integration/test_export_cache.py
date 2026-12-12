@@ -9,6 +9,8 @@ import sqlite3
 import sys
 import zlib
 
+import pytest
+
 from qgis.core import QgsProcessingFeedback, QgsVectorLayerSimpleLabeling
 
 from publishing.controller import cache_dir, export_local
@@ -426,3 +428,76 @@ def test_an_unparsable_filter_is_not_cached_as_empty(plugin, tmp_path):
     finally:
         QgsExpression.unregisterFunction("q2vt_test_keep")
     assert not any(code == "Q2VT_EXPR_INVALID" for code, _ in _diagnostics(second))
+
+
+def _label_values(result):
+    return b"".join(value for layers in _tiles(result).values() for features in layers.values()
+                    for _, _, props in features for _, value in props if isinstance(value, bytes))
+
+
+@pytest.mark.parametrize("name", ["user_prefix", "_caption", "project_filename_caption"])
+def test_a_variable_the_labels_read_counts_whatever_its_name(plugin, tmp_path, name):
+    """Audit: variables named user_..., _... or project_filename... were left
+    out of the key before it was checked whether a rule reads them: a new
+    value reused the old labels."""
+    from qgis.core import QgsExpressionContextUtils  # pylint: disable=import-outside-toplevel
+    project, profile, parcels, _zones = _setup(tmp_path)
+    settings = parcels.labeling().settings()
+    settings.fieldName = f"@{name} || \"hrsz\""
+    settings.isExpression = True
+    parcels.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    QgsExpressionContextUtils.setProjectVariable(project, name, "FIRST-")
+    first = _label_values(export_local(project, profile, EXTENT, Log()))
+    assert b"FIRST-" in first
+    QgsExpressionContextUtils.setProjectVariable(project, name, "SECOND-")
+    log = Log()
+    warm = export_local(project, profile, EXTENT, log)
+    assert any(f"@{name}" in l for l in log.lines if "Redone (" in l), log.lines
+    profile.output.reuse_unchanged = False
+    profile.output.local_directory = str(tmp_path / "fresh")
+    clean = export_local(project, profile, EXTENT, Log())
+    assert b"SECOND-" in _label_values(clean) and b"FIRST-" not in _label_values(clean)
+    assert _tiles(warm) == _tiles(clean)
+
+
+def test_a_variable_one_layer_reads_keeps_the_other_layer_cached(plugin, tmp_path):
+    """Audit: one context (the variables any rule reads) was part of every
+    dataset's key: a variable in one layer's labels redid every layer."""
+    from qgis.core import QgsExpressionContextUtils  # pylint: disable=import-outside-toplevel
+    project, profile, parcels, _zones = _setup(tmp_path)
+    settings = parcels.labeling().settings()
+    settings.fieldName = "@caption || \"hrsz\""
+    settings.isExpression = True
+    parcels.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    QgsExpressionContextUtils.setProjectVariable(project, "caption", "A-")
+    export_local(project, profile, EXTENT, Log())
+    QgsExpressionContextUtils.setProjectVariable(project, "caption", "B-")
+    log = Log()
+    edited = export_local(project, profile, EXTENT, log)
+    line = log.cache_line()
+    hits, total = (int(v) for v in line.split("cache: ")[1].split(" datasets")[0].split(" of "))
+    redone = [l for l in log.lines if "Redone (" in l]
+    assert 0 < hits < total, redone
+    assert not any("Övezetek" in l for l in redone), redone
+    assert any("@caption" in l for l in redone), redone
+    assert b"B-" in _label_values(edited) and b"A-" not in _label_values(edited)
+
+
+def test_a_variable_read_by_a_computed_name_is_never_reused(plugin, tmp_path):
+    """var() of a computed name: which variables the labels read is not
+    known, so their datasets are redone (the other layer is still reused)."""
+    from qgis.core import QgsExpressionContextUtils  # pylint: disable=import-outside-toplevel
+    project, profile, parcels, _zones = _setup(tmp_path)
+    settings = parcels.labeling().settings()
+    settings.fieldName = "var('felirat' || '_elotag') || \"hrsz\""
+    settings.isExpression = True
+    parcels.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    QgsExpressionContextUtils.setProjectVariable(project, "felirat_elotag", "ELSO-")
+    export_local(project, profile, EXTENT, Log())
+    QgsExpressionContextUtils.setProjectVariable(project, "felirat_elotag", "MASODIK-")
+    log = Log()
+    edited = export_local(project, profile, EXTENT, log)
+    redone = [l for l in log.lines if "Redone (" in l]
+    assert any("computed name" in l and "Földrészletek" in l and "Övezetek" not in l for l in redone), redone
+    assert "reused" in log.cache_line() and " 0 of" not in log.cache_line()
+    assert b"MASODIK-" in _label_values(edited) and b"ELSO-" not in _label_values(edited)
