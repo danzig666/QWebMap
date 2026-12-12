@@ -676,7 +676,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.63.0**. Newest first:
+This README describes QWebMap **4.63.1**. Newest first:
+
+**4.63.1** — layers that read another layer in their style or labels are always redone, not reused from earlier exports.
 
 **4.63.0** — QGIS layer blending modes drawn in the web map (fills, lines, rasters); MapLibre 6.22; safer local exports and export-cache fixes from an outside review.
 
