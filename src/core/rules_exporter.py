@@ -246,6 +246,11 @@ _TEMP_RULE_FORMAT = 'gpkg'
 # dataset depends on is not known, so the dataset is never reused.
 _COMPUTED_VARIABLE = re.compile(r"\b(?:eval|eval_template)\s*\(|\bvar\s*\((?!\s*'(?:[^'\\]|'')*'\s*\))",
                                 re.IGNORECASE)
+# ... and an expression that reads another layer (its features, an aggregate
+# over it, a related layer, an overlay test): that layer's data is not part
+# of the dataset's key, so it is never reused either.
+_OTHER_LAYER = re.compile(r"\b(?:get_feature|get_feature_by_id|aggregate|relation_aggregate|"
+                          r"overlay_\w+|layer_property)\s*\(", re.IGNORECASE)
 # In-memory chains (serial export): the steps of a rule group hand memory
 # layers to each other instead of temporary GeoPackages (opening and writing
 # a file cost ~15-20 ms per step; a memory step ~1 ms), and a step identical
@@ -2022,6 +2027,10 @@ class RulesExporter:
         must not redo the other layers."""
         if _COMPUTED_VARIABLE.search(used):
             return None, "an expression reads variables by a computed name (var(), eval())"
+        other = _OTHER_LAYER.search(used)
+        if other:
+            return None, (f"an expression reads another layer ({other.group(0).rstrip('( ').lower()}()): "
+                          "its data is not part of the key")
         words = set(re.findall(r"\w+", used))
         variables = {}
         for name in sorted(values):

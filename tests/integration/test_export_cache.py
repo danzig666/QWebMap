@@ -501,3 +501,26 @@ def test_a_variable_read_by_a_computed_name_is_never_reused(plugin, tmp_path):
     assert any("computed name" in l and "Földrészletek" in l and "Övezetek" not in l for l in redone), redone
     assert "reused" in log.cache_line() and " 0 of" not in log.cache_line()
     assert b"MASODIK-" in _label_values(edited) and b"ELSO-" not in _label_values(edited)
+
+
+def test_labels_that_read_another_layer_are_never_reused(plugin, tmp_path):
+    """An expression reading another layer (aggregate(), get_feature(),
+    overlay_*()): that layer's data is not in the dataset's key, so the
+    dataset is redone; an edit of the other layer shows in the labels."""
+    project, profile, parcels, zones = _setup(tmp_path)
+    settings = parcels.labeling().settings()
+    settings.fieldName = f"\"hrsz\" || ' N' || to_string(aggregate('{zones.id()}', 'count', \"hrsz\"))"
+    settings.isExpression = True
+    parcels.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    count = zones.featureCount()
+    first = export_local(project, profile, EXTENT, Log())
+    assert f" N{count}".encode() in _label_values(first)
+    zones.startEditing()
+    zones.deleteFeature(next(zones.getFeatures()).id())
+    assert zones.commitChanges()
+    log = Log()
+    edited = export_local(project, profile, EXTENT, log)
+    redone = [l for l in log.lines if "Redone (" in l]
+    assert any("another layer" in l and "Földrészletek" in l for l in redone), redone
+    assert f" N{count - 1}".encode() in _label_values(edited)
+    assert f" N{count}".encode() not in _label_values(edited)

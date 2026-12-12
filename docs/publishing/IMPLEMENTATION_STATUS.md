@@ -2526,5 +2526,6 @@ Reimplemented, no code copied.
   names, put in place after the site. Export cache: every referenced variable whatever its name, per
   dataset group; computed `var()` / `eval` never reused (tests/integration/test_publishing_local_flat.py,
   test_export_cache.py).
-* Known gap: expressions reading other layers (`get_feature`, `aggregate` with a layer, `overlay_*`) are
-  not part of the export cache key.
+* 4.63.1: expressions reading other layers (`get_feature`, `aggregate`, `relation_aggregate`,
+  `overlay_*`, `layer_property`): their datasets are never reused (`_OTHER_LAYER`,
+  tests/integration/test_export_cache.py).
