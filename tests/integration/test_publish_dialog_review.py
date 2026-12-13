@@ -9,7 +9,7 @@ import json
 import time
 
 from qgis.core import QgsProject, QgsRectangle
-from qgis.PyQt.QtCore import QCoreApplication
+from qgis.PyQt.QtCore import QCoreApplication, Qt
 from qgis.PyQt.QtWidgets import QMessageBox
 
 from q2vt_fixtures import reset_project
@@ -491,4 +491,68 @@ def test_the_simple_view_fits_a_laptop_screen_without_scrolling(plugin, monkeypa
     assert page._drawn_size.width() > first.width() and page._drawn_size.height() > first.height()  # pylint: disable=protected-access
     dialog.set_simple_view(False, remember=False)
     assert dialog.btn_close.isVisible()
+    dialog.close()
+
+
+def test_the_preview_can_be_dragged_to_look_around(plugin, monkeypatch, tmp_path):
+    """Dragging the preview draws it moved by the drag, kept inside the area;
+    the place stays when the window is resized; a double-click goes back to
+    where the area has most detail."""
+    from qgis.PyQt.QtCore import QPoint  # pylint: disable=import-outside-toplevel
+    from qgis.PyQt.QtTest import QTest  # pylint: disable=import-outside-toplevel
+    dialog, _ = _dialog(plugin, monkeypatch, tmp_path)
+    dialog.profile.view.extent = [2119000, 6019000, 2123000, 6023000]
+    dialog.profile.view.extent_mode = "fixed"
+    dialog.set_simple_view(True, remember=False)
+    page = dialog.simple
+    dialog.resize(1000, 640)
+    dialog.show()
+    _settle()
+    page.wait_for_preview()
+    assert not page.preview.pixmap().isNull()
+    before = page._drawn_settings  # pylint: disable=protected-access
+    centre, step = before.extent().center(), before.mapUnitsPerPixel()
+    left = Qt.MouseButton.LeftButton
+    start = page.preview.rect().center()
+    QTest.mousePress(page.preview, left, Qt.KeyboardModifier.NoModifier, start)
+    QTest.mouseMove(page.preview, start + QPoint(30, 20))
+    QTest.mouseRelease(page.preview, left, Qt.KeyboardModifier.NoModifier, start + QPoint(40, 20))
+    page.wait_for_preview()
+    after = page._drawn_settings.extent().center()  # pylint: disable=protected-access
+    assert abs(after.x() - (centre.x() - 40 * step)) < step and abs(after.y() - (centre.y() + 20 * step)) < step
+    assert "dragged" in page.preview.toolTip()
+    dialog.resize(1300, 820)  # (redrawn at the new size, at the same place)
+    _settle()
+    page.wait_for_preview()
+    moved = page._drawn_settings.extent().center()  # pylint: disable=protected-access
+    assert abs(moved.x() - after.x()) < step and abs(moved.y() - after.y()) < step
+    QTest.mousePress(page.preview, left, Qt.KeyboardModifier.NoModifier, start)  # (far out: kept in the area)
+    QTest.mouseRelease(page.preview, left, Qt.KeyboardModifier.NoModifier, start + QPoint(-5000, 5000))
+    page.wait_for_preview()
+    _xmin, _ymin, xmax, ymax = dialog.profile.view.extent
+    assert page._pan.x() == xmax and page._pan.y() == ymax  # pylint: disable=protected-access
+    QTest.mouseDClick(page.preview, left, Qt.KeyboardModifier.NoModifier, start)
+    page.wait_for_preview()
+    assert page._pan is None and "most detail" in page.preview.toolTip()  # pylint: disable=protected-access
+    # A slow drawing: what it has drawn so far over the moved picture.
+    from qgis.PyQt.QtGui import QColor, QImage, QPixmap  # pylint: disable=import-outside-toplevel
+
+    class Slow:
+        @staticmethod
+        def isActive():  # noqa: N802
+            return True
+
+        @staticmethod
+        def renderedImage():  # noqa: N802
+            image = QImage(40, 20, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(QColor(0, 0, 0, 0))
+            image.setPixelColor(0, 0, QColor(0, 0, 255))
+            return image
+    moved = QPixmap(40, 20)
+    moved.fill(QColor(255, 0, 0))
+    page._preview_job, page._progress_base = Slow(), moved  # pylint: disable=protected-access
+    page._show_progress()  # pylint: disable=protected-access
+    shown = page.preview.pixmap().toImage()
+    assert shown.pixelColor(0, 0) == QColor(0, 0, 255) and shown.pixelColor(5, 5) == QColor(255, 0, 0)
+    page._preview_job = None  # pylint: disable=protected-access
     dialog.close()

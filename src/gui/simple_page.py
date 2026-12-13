@@ -16,6 +16,7 @@ import shutil
 
 from qgis.core import QgsMapLayer, QgsRasterLayer
 from qgis.PyQt.QtCore import QCoreApplication, QSize, Qt, QTimer
+from qgis.PyQt.QtGui import QColor, QPainter, QPixmap
 from qgis.PyQt.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
                                  QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar,
                                  QPushButton, QRadioButton, QSizePolicy, QSlider, QTableWidget, QToolButton,
@@ -216,8 +217,23 @@ class SimplePage(QWidget):
         self.preview.setFrameShape(QFrame.Shape.Box)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setToolTip(tr("What visitors see when fully zoomed in, where the area has most detail"))
+        self.preview.setCursor(Qt.CursorShape.OpenHandCursor)
         right.addWidget(self.preview, 1)
         self.preview.installEventFilter(self)
+        # Dragging the preview: ``_pan`` the centre chosen (EPSG:3857) for
+        # ``_pan_key`` (area and layers; another area or other layers: the
+        # automatic centre again); ``_drawn_settings`` the map last drawn.
+        self._pan = None
+        self._pan_key = None
+        self._drawn_settings = None
+        self._drag = None  # (press position, the pixmap then)
+        self._moved = None  # (the picture moved by the last drag: under its new drawing while it runs)
+        self._progress_base = None
+        # A slow drawing (a heavy project) shows what is drawn so far, on the
+        # moved picture, as QGIS's own map does.
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(700)
+        self._progress_timer.timeout.connect(self._show_progress)
         # While the layers are measured and the preview drawn (in the
         # background: a large project does not freeze the window).
         self.busy = QProgressBar()
@@ -335,12 +351,93 @@ class SimplePage(QWidget):
             if self.isVisible() and self._drawn_size is not None and self._preview_size() != self._drawn_size:
                 self._preview_timer.start()  # (resized while the map was made: drawing was stopped)
 
-    def eventFilter(self, watched, event):  # noqa: N802 - the preview follows its own size
+    def eventFilter(self, watched, event):  # noqa: N802 - the preview follows its own size; dragging
         from qgis.PyQt.QtCore import QEvent  # pylint: disable=import-outside-toplevel
-        if watched is self.preview and event.type() == QEvent.Type.Resize and self.isVisible() \
-                and self._drawn_size is not None and self._preview_size() != self._drawn_size:
-            self._preview_timer.start()  # (after the resizing stops)
+        if watched is self.preview:
+            kind = event.type()
+            if kind == QEvent.Type.Resize and self.isVisible() \
+                    and self._drawn_size is not None and self._preview_size() != self._drawn_size:
+                self._preview_timer.start()  # (after the resizing stops)
+            elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease,
+                          QEvent.Type.MouseButtonDblClick) and self._mouse(kind, event):
+                return True
         return super().eventFilter(watched, event)
+
+    def _mouse(self, kind, event) -> bool:
+        """Drag the preview to look around; a double-click goes back to where
+        the area has most detail."""
+        from qgis.PyQt.QtCore import QEvent  # pylint: disable=import-outside-toplevel
+        left = event.button() == Qt.MouseButton.LeftButton
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        if kind == QEvent.Type.MouseButtonDblClick and left:
+            self._drag = None
+            if self._pan is not None:
+                self._pan = None
+                self._render_preview()
+            return True
+        if kind == QEvent.Type.MouseButtonPress and left:
+            pixmap = self.preview.pixmap()
+            if self._drawn_settings is None or pixmap is None or pixmap.isNull():
+                return False
+            self._drag = (pos, QPixmap(pixmap))
+            self.preview.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return True
+        if self._drag is None:
+            return False
+        start, pixmap = self._drag
+        dx, dy = pos.x() - start.x(), pos.y() - start.y()
+        moved = QPixmap(pixmap.size())
+        moved.fill(self.dialog.project.backgroundColor())
+        painter = QPainter(moved)
+        painter.drawPixmap(dx, dy, pixmap)
+        painter.end()
+        if kind == QEvent.Type.MouseMove:
+            self.preview.setPixmap(moved)
+            return True
+        if kind == QEvent.Type.MouseButtonRelease and left:
+            self._drag = None
+            self.preview.setCursor(Qt.CursorShape.OpenHandCursor)
+            if abs(dx) + abs(dy) < 3:
+                self.preview.setPixmap(pixmap)  # (a click: nothing moved)
+                return True
+            self.preview.setPixmap(moved)  # (shown until the new drawing is there)
+            self._moved = moved
+            self._pan_to(dx, dy)
+            return True
+        return False
+
+    def _pan_to(self, dx: int, dy: int):
+        """Draw the preview moved by the drag (``dx``, ``dy`` pixels), its
+        centre kept inside the area."""
+        from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform,  # pylint: disable=import-outside-toplevel
+                               QgsPointXY)
+        settings, extent = self._drawn_settings, self._extent()
+        if settings is None or not extent:
+            return
+        centre = settings.extent().center()
+        step = settings.mapUnitsPerPixel()
+        moved = QgsPointXY(centre.x() - dx * step, centre.y() + dy * step)
+        try:
+            point = QgsCoordinateTransform(settings.destinationCrs(), QgsCoordinateReferenceSystem("EPSG:3857"),
+                                           self.dialog.project).transform(moved)
+        except Exception:  # noqa: BLE001 - the preview stays where it was
+            self._render_preview()
+            return
+        xmin, ymin, xmax, ymax = extent
+        self._pan = QgsPointXY(min(max(point.x(), xmin), xmax), min(max(point.y(), ymin), ymax))
+        self._pan_key = self._view_key()
+        self._preview_timer.stop()
+        self._draw(self._pan)
+
+    def _view_key(self):
+        return (tuple(self._extent() or ()), tuple(layer.id() for layer in self.published_layers()))
+
+    def _panned(self):
+        """The centre the preview was dragged to, while the area and the
+        layers are the same."""
+        if self._pan is not None and self._pan_key != self._view_key():
+            self._pan = None
+        return self._pan
 
     def _preview_size(self) -> QSize:
         """The preview's drawing size: the label's inside (the frame left out)."""
@@ -545,14 +642,18 @@ class SimplePage(QWidget):
 
     def _render_preview(self):
         """The project's own map (the layers on the map) at the chosen scale."""
-        if self.isVisible():
+        if not self.isVisible():
+            return
+        if self._panned() is not None:
+            self._preview_timer.stop()
+            self._draw(self._pan)  # (dragged: no measuring for the centre)
+        else:
             self._measure(auto=False)
 
     def _measure(self, auto: bool):
         """Measure the layers in the background (``auto``: the recommended
         scale too), then draw the preview where they have most detail."""
         from qgis.core import QgsApplication, QgsRectangle  # pylint: disable=import-outside-toplevel
-        from qgis.PyQt.QtGui import QPixmap  # pylint: disable=import-outside-toplevel
         self._preview_timer.stop()
         self.stop_background(wait=False)
         extent = self._extent()
@@ -589,11 +690,11 @@ class SimplePage(QWidget):
             return
         if task.auto and task.recommended is not None:
             self._apply_recommended(task.recommended, task.reasons)
-        self._draw(task.centre)
+        panned = self._panned()
+        self._draw(task.centre if panned is None else panned)
 
     def _draw(self, centre):
         from qgis.core import QgsMapRendererParallelJob, QgsRectangle  # pylint: disable=import-outside-toplevel
-        from qgis.PyQt.QtGui import QPixmap  # pylint: disable=import-outside-toplevel
         if not self.isVisible():
             self._show_busy()
             return
@@ -611,20 +712,51 @@ class SimplePage(QWidget):
             return
         if self._preview_job is not None:
             self._preview_job.cancelWithoutBlocking()
+        background = settings.backgroundColor()
+        settings.setBackgroundColor(QColor(0, 0, 0, 0))  # (put on the background here: see _show_progress)
         job = QgsMapRendererParallelJob(settings)
+        settings.setBackgroundColor(background)
         self._preview_job = job
         self._drawn_size = self._preview_size()
+        self._drawn_settings = settings
+        self._progress_base, self._moved = self._moved, None  # (another scale or place: drawn on the background)
 
         def done():
             if self._preview_job is job:
-                self.preview.setPixmap(QPixmap.fromImage(job.renderedImage()))
-                self.preview.setToolTip(tr("What visitors see when fully zoomed in ({}), where the "
-                                           "area has most detail").format(nice(label)))
+                self._progress_timer.stop()
+                self._progress_base = None
+                if self._drag is None:  # (not while dragging the old picture)
+                    self.preview.setPixmap(self._over(None, job.renderedImage()))
+                where = tr("where you dragged it") if self._pan is not None else tr("where the area has most detail")
+                tip = tr("What visitors see when fully zoomed in ({}), {}.").format(nice(label), where)
+                self.preview.setToolTip(tip + "\n" + tr("Drag to look around; double-click to go back."))
                 self._preview_job = None
                 self._show_busy()
         job.finished.connect(done)
         job.start()
+        self._progress_timer.start()
         self._show_busy()
+
+    def _show_progress(self):
+        """A drawing still running: what it has drawn so far, over the picture
+        shown (the moved one after a drag), as QGIS's own map does."""
+        job = self._preview_job
+        if job is None or not job.isActive():
+            self._progress_timer.stop()
+        elif self._drag is None:
+            self.preview.setPixmap(self._over(self._progress_base, job.renderedImage()))
+
+    def _over(self, base, image) -> QPixmap:
+        """``image`` (drawn on transparent) over ``base`` or the project's
+        background colour."""
+        shown = QPixmap(image.size())
+        shown.fill(self.dialog.project.backgroundColor())
+        painter = QPainter(shown)
+        if base is not None and not base.isNull() and base.size() == image.size():
+            painter.drawPixmap(0, 0, base)
+        painter.drawImage(0, 0, image)
+        painter.end()
+        return shown
 
     def _nothing_to_preview(self) -> str:
         if not self.published_layers():
@@ -658,7 +790,10 @@ class SimplePage(QWidget):
             auto = self._auto_timer.isActive()
             self._preview_timer.stop()
             self._auto_timer.stop()
-            self._measure(auto=auto)
+            if auto:
+                self._measure(auto=True)
+            else:
+                self._render_preview()
         end = time.monotonic() + timeout_ms / 1000.0
         while (self._measure_task is not None or self._preview_job is not None) and time.monotonic() < end:
             if self._preview_job is not None:
