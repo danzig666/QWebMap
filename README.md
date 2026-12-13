@@ -678,7 +678,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.64.0**. Newest first:
+This README describes QWebMap **4.64.1**. Newest first:
+
+**4.64.1** — drag the simple view's preview to look around (double-click goes back); release source downloads without the earlier plugin zips (29 MB instead of 425 MB).
 
 **4.64.0** — the simple view fits one screen without scrolling (two columns, one row of buttons, explanations in tooltips) and has a bigger preview that grows with the window.
 

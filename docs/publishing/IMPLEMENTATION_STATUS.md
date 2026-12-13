@@ -2540,3 +2540,13 @@ Reimplemented, no code copied.
   its own size (`_preview_size`), redrawn after a resize (event filter, and after busy ends); busy bar
   keeps its space. `_nothing_to_preview` says what is missing
   (tests/integration/test_publish_dialog_review.py `test_the_simple_view_fits_a_laptop_screen_without_scrolling`).
+
+## 4.64.1 — draggable preview, smaller source downloads
+
+* `simple_page.py`: preview event filter `_mouse` (press/move/release/double-click): the picture moved while
+  dragging; on release `_pan_to` (map units per pixel of `_drawn_settings`, back to EPSG:3857, kept in the
+  area) and `_draw`. `_pan` is kept for `_pan_key` (area, layers): zoom and size keep it; `_render_preview`
+  draws at it without measuring. Drawn on transparent and put over the background (`_over`); while a job
+  runs, `_progress_timer` (700 ms) shows its partial image over the moved picture
+  (tests/integration/test_publish_dialog_review.py `test_the_preview_can_be_dragged_to_look_around`).
+* `.gitattributes`: `releases/*.zip export-ignore` (GitHub source archives without the plugin zips).
