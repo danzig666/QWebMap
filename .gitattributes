@@ -1,0 +1,3 @@
+# GitHub "Source code" downloads: without the plugin zips (each release has its
+# own zip attached; together they are hundreds of MB).
+releases/*.zip export-ignore
