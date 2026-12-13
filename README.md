@@ -678,7 +678,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.63.1**. Newest first:
+This README describes QWebMap **4.64.0**. Newest first:
+
+**4.64.0** — the simple view fits one screen without scrolling (two columns, one row of buttons, explanations in tooltips) and has a bigger preview that grows with the window.
 
 **4.63.1** — layers that read another layer in their style or labels are always redone, not reused from earlier exports.
 
