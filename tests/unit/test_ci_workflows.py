@@ -144,7 +144,7 @@ def test_release_zip_is_compared_with_the_commit(tmp_path):
             archive.writestr(name, data + b"# old\n" if name == "QWebMap/__init__.py" else data)
     assert build_release.main(["--compare", str(stale)]) == 1
     workflow = _step(_workflow("release.yml")["jobs"]["release"], "Resolve the variant, zip and notes")["run"]
-    assert 'tools/build_release.py --compare "${ZIP}"' in workflow
+    assert 'tools/build_release.py --out "${ZIP}"' in workflow  # built from the commit, never a committed zip
     assert "tools/ci/tested_paths" in workflow  # the code must have passed the tests
 
 
@@ -276,5 +276,15 @@ def test_ci_jobs_do_not_download_the_release_zips():
         assert "!/releases/" in options["sparse-checkout"].split(), name
         assert options["sparse-checkout-cone-mode"] is False, name
     resolve = _step(_workflow("release.yml")["jobs"]["release"], "Resolve the variant, zip and notes")["run"]
-    added = resolve.index('git sparse-checkout add "/${ZIP}" "/${NOTES}"')
-    assert added < resolve.index('[ -f "${NOTES}" ]') < resolve.index("--compare")
+    added = resolve.index('git sparse-checkout add "/${NOTES}"')
+    assert added < resolve.index('[ -f "${NOTES}" ]') < resolve.index("--out")
+
+
+def test_release_zips_are_not_committed():
+    """Every committed zip made each source download and clone hundreds of MB
+    bigger: the Release workflow builds the zip, nothing is committed."""
+    tracked = subprocess.run(["git", "ls-files", "releases/*.zip"], cwd=ROOT, capture_output=True,
+                             text=True, check=True).stdout
+    assert tracked == ""
+    ignored = subprocess.run(["git", "check-ignore", "-q", "releases/QWebMap-9.9.9.zip"], cwd=ROOT)
+    assert ignored.returncode == 0

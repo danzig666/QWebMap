@@ -1,5 +1,7 @@
 """
-Build the installable plugin zip: releases/QWebMap-<version>.zip.
+Build the installable plugin zip: releases/QWebMap-<version>.zip (not
+committed: .gitignore; the Release workflow builds the released zip itself
+with ``--out``).
 
 The zip holds the plugin files tracked by git (no tests, tools, docs or
 caches) in a ``QWebMap`` folder (the plugin's id in QGIS). Up to 4.8.1 the
@@ -13,11 +15,11 @@ Usage::
     python3 tools/build_release.py --variant variant.json
     python3 tools/build_release.py --compare releases/QWebMap-4.4.1.zip
 
-The files are read from the working tree, so a zip written into releases/
-(the one that is committed and released) needs the plugin files committed:
-with uncommitted changes in them it is refused. ``--compare`` builds the zip
-of this checkout in a temporary folder and fails when the given zip's files
-differ (the release workflow checks the committed zip with it).
+The files are read from the working tree (those tracked by git), so a zip
+written into releases/ needs the plugin files committed: with uncommitted
+changes in them it is refused. ``--compare`` builds the zip of this checkout
+in a temporary folder and fails when the given zip's files differ (e.g. to
+check a downloaded release zip).
 
 A variant branch (e.g. hu-hesz, see docs/BRANCHES.md) has a ``variant.json``
 at the repository root: ``{"suffix": "hu", "name": "QWebMap HÉSZ"}``.

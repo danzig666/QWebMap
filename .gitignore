@@ -6,3 +6,6 @@ tests/browser/artifacts/
 
 # QGIS default style database a QGIS run may create in its working directory
 symbology-style.db
+
+# Plugin zips: built by tools/build_release.py, attached to the GitHub releases
+releases/*.zip
