@@ -2529,3 +2529,14 @@ Reimplemented, no code copied.
 * 4.63.1: expressions reading other layers (`get_feature`, `aggregate`, `relation_aggregate`,
   `overlay_*`, `layer_property`): their datasets are never reused (`_OTHER_LAYER`,
   tests/integration/test_export_cache.py).
+
+## 4.64.0 — compact simple view
+
+* `simple_page.py`: no scroll area; two columns in `settings_area` and one bar (make, open, folder, ZIP,
+  `advanced_note` tool button, `cancel` shown while busy, `close_button`); the dialog's own Close/Cancel
+  row hidden in the simple view. Hidden view page gets the Ignored size policy so the window's minimum
+  follows the shown view (simple ~950 × 530).
+* Preview: Ignored size policy, minimum `PREVIEW_MIN` 300 × 150, stretch 1 in the right column; drawn at
+  its own size (`_preview_size`), redrawn after a resize (event filter, and after busy ends); busy bar
+  keeps its space. `_nothing_to_preview` says what is missing
+  (tests/integration/test_publish_dialog_review.py `test_the_simple_view_fits_a_laptop_screen_without_scrolling`).

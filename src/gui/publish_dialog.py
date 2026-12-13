@@ -483,8 +483,15 @@ class PublishDialog(QDialog):
                                if on else tr("All the settings, publishing online included."))
         for widget in (self.btn_save, self.btn_settings_file, self.btn_export, self.btn_preview,
                        self.btn_publish, self.btn_open, self.btn_copy, self.btn_embed, self.btn_folder,
-                       self.logbox):
+                       self.logbox, self.btn_cancel, self.btn_close):  # (simple: its own bar has them)
             widget.setVisible(not on)
+        # The window as small as the view shown needs (a stacked widget sizes
+        # for every page: the advanced tabs kept the simple view 1140 px wide).
+        from qgis.PyQt.QtWidgets import QSizePolicy  # pylint: disable=import-outside-toplevel
+        for page, shown in ((self.tabs, not on), (self.simple, on)):
+            page.setSizePolicy(QSizePolicy.Policy.Preferred if shown else QSizePolicy.Policy.Ignored,
+                               QSizePolicy.Policy.Preferred if shown else QSizePolicy.Policy.Ignored)
+        self.view_stack.updateGeometry()
         # (Simple: the progress bar only while a map is made, see _busy.)
         self.progress.setVisible(not on or self.btn_cancel.isEnabled())
         self.btn_preset.setVisible(not on and bool(self.presets))
@@ -3586,7 +3593,7 @@ class PublishDialog(QDialog):
         # importing or presets meanwhile.
         self.tabs.setEnabled(not busy)
         if getattr(self, "simple", None) is not None:
-            self.simple.setEnabled(not busy)
+            self.simple.set_busy(busy)
             if self.is_simple_view():
                 self.progress.setVisible(busy)
         self.btn_settings_file.setEnabled(not busy)

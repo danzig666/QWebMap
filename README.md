@@ -238,30 +238,32 @@ users of earlier versions keep the advanced view. The view you choose is remembe
 ### Simple view
 
 <p align="center">
-<img width="640" alt="The Publish Web Map window in its Simple view: the Simple / Advanced switch at the top; 1. Title 'Swellendam town map'; 2. Layers, a table with the columns Layer, On the map and Show its information when clicked, the 'Use the layers visible in QGIS' button and a note that clicked information can be seen by anyone; 3. Area 'What the QGIS map shows now', about 20.8 × 12.2 km; 4. How close visitors can zoom, with 'Choose automatically from the project' ticked, a scale slider from 1:100 000 to 1:500 set at 1:1 000, the reason (the buildings are about 8.7 m across) and a preview of the project's buildings at 1:1 000; 5. Background map, None or OpenStreetMap; the Make web map button with Open in browser, Open folder and Make a ZIP to send" src="docs/images/simple-view.png" />
+<img width="640" alt="The Publish Web Map window in its Simple view, everything in one screen: on the left Title 'Swellendam town map' and the Layers table (columns Layer, On map, Info on click; Restaurants with Info on click ticked) with the 'Use visible in QGIS' button and a note that clicked information can be seen by anyone; on the right Area 'The extent of a layer: Buildings' (about 21.1 × 9.4 km), Zoom in to with Automatic ticked and the scale slider at 1:500 with the reason (the buildings are about 8.7 m across), a large preview of the project's buildings at 1:500, Background None or OpenStreetMap and the Folder; at the bottom Make web map, Open in browser, Open folder, Make a ZIP to send and Close" src="docs/images/simple-view.png" />
 <br><sub>The simple view.</sub>
 </p>
 
-For a first web map, or for occasional use: only the essential settings, in plain words. Its
-**Make web map** button makes the map in a folder on this computer, whatever the advanced view's
-*Destination* says.
+For a first web map, or for occasional use: only the essential settings, in plain words, all in
+one screen (no scrolling on a 1366 × 768 laptop). Its **Make web map** button makes the map in a
+folder on this computer, whatever the advanced view's *Destination* says.
 
-1. **Title**: the address name is made from it.
-2. **Layers**: *On the map* publishes the layer. *Show its information when clicked* makes a click
-   show the feature's attributes (without ids); anyone who opens the map can see them. *Use the
-   layers visible in QGIS* ticks exactly the layers visible in QGIS.
-3. **Area**: *What the QGIS map shows now* or *The extent of a layer*, with its size and tile count.
-4. **How close visitors can zoom**: a QGIS map scale from 1:100 000 to 1:500, in your project's
-   CRS. *Choose automatically from the project* (on for new settings) picks the scale at which the
-   smallest typical features of the published layers are clearly visible, and says why. A preview
-   beside it draws your layers as QGIS does at that scale, where the area has most detail.
-5. **Background map**: none, or OpenStreetMap (downloaded for the area while the map is made).
-6. **Save in folder**.
+- **Title**: the address name is made from it.
+- **Layers**: *On map* publishes the layer. *Info on click* makes a click show the feature's
+  attributes (without ids); anyone who opens the map can see them. *Use visible in QGIS* ticks
+  exactly the layers visible in QGIS.
+- **Area**: *What the QGIS map shows now* or *The extent of a layer*, with its size and tile count.
+- **Zoom in to**: how close visitors can zoom, a QGIS map scale from 1:100 000 to 1:500, in your
+  project's CRS. *Automatic* (on for new settings) picks the scale at which the smallest typical
+  features of the published layers are clearly visible, and says why. The preview under it draws
+  your layers as QGIS does at that scale, where the area has most detail; it grows with the window.
+- **Background**: none, or OpenStreetMap (downloaded for the area while the map is made).
+- **Folder**: where the map's folder is made.
+
+Explanations are in the tooltips.
 
 After **Make web map**: **Open in browser** (served from this computer), **Open folder**, or **Make
 a ZIP to send**. Settings that only the advanced view shows (a drawn area, the parcel report, web
-basemaps, documents, a description) are kept, used and listed (*Also uses advanced
-settings*); an online destination is kept for **Publish** but not used here. To put the map online, copy its folder to any web server, or use **Publish** in the
+basemaps, documents, a description) are kept, used and listed in the tooltip of *ⓘ Advanced
+settings* next to **Close** (a click shows them); an online destination is kept for **Publish** but not used here. To put the map online, copy its folder to any web server, or use **Publish** in the
 advanced view. See the [user guide](https://danzig666.github.io/QWebMap/usage/#simple-view).
 
 <p align="center">
@@ -676,7 +678,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.63.1**. Newest first:
+This README describes QWebMap **4.64.0**. Newest first:
+
+**4.64.0** — the simple view fits one screen without scrolling (two columns, one row of buttons, explanations in tooltips) and has a bigger preview that grows with the window.
 
 **4.63.1** — layers that read another layer in their style or labels are always redone, not reused from earlier exports.
 

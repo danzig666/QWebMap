@@ -18,10 +18,10 @@ from qgis.core import QgsMapLayer, QgsRasterLayer
 from qgis.PyQt.QtCore import QCoreApplication, QSize, Qt, QTimer
 from qgis.PyQt.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
                                  QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar,
-                                 QPushButton, QRadioButton, QScrollArea, QSlider, QTableWidget,
+                                 QPushButton, QRadioButton, QSizePolicy, QSlider, QTableWidget, QToolButton,
                                  QTableWidgetItem, QVBoxLayout, QWidget)
 
-PREVIEW = QSize(300, 200)
+PREVIEW_MIN = QSize(300, 150)  # the preview grows with the window from this
 # Per project: the detail chosen automatically (simple view), or the slider's.
 AUTO_SCOPE, AUTO_KEY = "QWebMap", "simple/autoDetail"
 # Fields left out of "Show its information when clicked": ids and the
@@ -75,66 +75,76 @@ def _current_release_dir(folder: str) -> str:
     return release if os.path.isdir(release) and str(flat) < current["releaseId"] else ""
 
 
-def _heading(number: int, text: str) -> QLabel:
-    label = QLabel(f"<b>{number}.&nbsp;&nbsp;{text}</b>")
-    font = label.font()
-    font.setPointSizeF(font.pointSizeF() * 1.15)
-    label.setFont(font)
-    return label
+def _heading(text: str) -> QLabel:
+    return QLabel(f"<b>{text}</b>")
+
+
+def short_scale(scale: float) -> str:
+    """1:100k, 1:10k, 1:1000: the slider's labels (the full scale in their tooltips)."""
+    value = int(round(scale))
+    return f"1:{value // 1000}k" if value >= 10000 and value % 1000 == 0 else f"1:{value}"
 
 
 def _hint(text: str) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(True)
     font = label.font()
-    font.setPointSizeF(font.pointSizeF() * 0.92)
+    font.setPointSizeF(font.pointSizeF() * 0.9)
     font.setItalic(True)
     label.setFont(font)
     return label
 
 
 class SimplePage(QWidget):
-    """The simple view of ``dialog`` (a PublishDialog): the settings scroll,
-    the button that makes the map stays in sight below them."""
+    """The simple view of ``dialog`` (a PublishDialog): every setting and the
+    button that makes the map in one screen (two columns, no scrolling on a
+    1366 x 768 screen); explanations in tooltips."""
 
     def __init__(self, dialog):
         super().__init__()
         self.dialog = dialog
         self._updating = False
+        self.setToolTip(tr("Make a web map of this project in a few steps. It is written to a folder on "
+                           "this computer, ready to open in a browser or to copy to any web server. "
+                           "The settings are kept in the project."))
         page_layout = QVBoxLayout(self)
         page_layout.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        page_layout.addWidget(scroll, 1)
-        page = QWidget()
-        scroll.setWidget(page)
-        outer = QHBoxLayout(page)
-        column = QWidget()
-        column.setMaximumWidth(860)
-        outer.addStretch(1)
-        outer.addWidget(column, 100)
-        outer.addStretch(1)
-        layout = QVBoxLayout(column)
-        layout.setSpacing(8)
-        intro = QLabel(tr("Make a web map of this project in a few steps. It is written to a folder on "
-                          "this computer, ready to open in a browser or to copy to any web server. "
-                          "The settings are kept in the project."))
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+        # The settings (disabled while a map is made; the bar's Cancel is not).
+        self.settings_area = QWidget()
+        columns = QHBoxLayout(self.settings_area)
+        columns.setContentsMargins(10, 6, 10, 6)
+        columns.setSpacing(16)
+        page_layout.addWidget(self.settings_area, 1)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        left.setSpacing(4)
+        right.setSpacing(4)
+        columns.addLayout(left, 11)
+        columns.addLayout(right, 10)
 
-        # 1. Title
-        layout.addWidget(_heading(1, tr("Title")))
+        # Title
+        row = QHBoxLayout()
+        row.addWidget(_heading(tr("Title")))
         self.title = QLineEdit()
         self.title.setPlaceholderText(tr("e.g. Town map of Arló"))
+        self.title.setToolTip(tr("The web map's title; its address name is made from it."))
         self.title.textEdited.connect(self._title_edited)
-        layout.addWidget(self.title)
+        row.addWidget(self.title, 1)
+        left.addLayout(row)
 
-        # 2. Layers
-        layout.addWidget(_heading(2, tr("Layers")))
+        # Layers
+        row = QHBoxLayout()
+        row.addWidget(_heading(tr("Layers")))
+        row.addStretch(1)
+        visible = QPushButton(tr("Use visible in QGIS"))
+        visible.setToolTip(tr("Put exactly the layers visible in QGIS on the map."))
+        visible.clicked.connect(self._use_visible_layers)
+        row.addWidget(visible)
+        left.addLayout(row)
         self.layers = QTableWidget(0, 3)
-        self.layers.setHorizontalHeaderLabels([tr("Layer"), tr("On the map"),
-                                               tr("Show its information when clicked")])
+        self.layers.setHorizontalHeaderLabels([tr("Layer"), tr("On map"), tr("Info on click")])
+        self.layers.horizontalHeaderItem(1).setToolTip(tr("Publish the layer on the web map."))
+        self.layers.horizontalHeaderItem(2).setToolTip(tr(
+            "A click on a feature shows its attributes (without ids). Anyone who opens the map can see them."))
         header = self.layers.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -142,82 +152,83 @@ class SimplePage(QWidget):
         self.layers.verticalHeader().setVisible(False)
         self.layers.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self.layers.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.layers.setMinimumHeight(210)
-        self.layers.verticalHeader().setDefaultSectionSize(self.layers.fontMetrics().height() + 12)
+        self.layers.setMinimumHeight(120)
+        self.layers.verticalHeader().setDefaultSectionSize(self.layers.fontMetrics().height() + 8)
         self.layers.itemChanged.connect(self._layer_item_changed)
-        layout.addWidget(self.layers, 1)
-        row = QHBoxLayout()
-        visible = QPushButton(tr("Use the layers visible in QGIS"))
-        visible.clicked.connect(self._use_visible_layers)
-        row.addWidget(visible)
-        row.addStretch(1)
-        layout.addLayout(row)
-        layout.addWidget(_hint(tr("Information shown when a feature is clicked (its attributes, without ids) "
-                                  "can be seen by anyone who opens the map.")))
+        left.addWidget(self.layers, 1)
+        left.addWidget(_hint(tr("ⓘ Clicked information (attributes, without ids) is visible to anyone "
+                                "who opens the map.")))
 
-        # 3. Area
-        layout.addWidget(_heading(3, tr("Area")))
-        area = QHBoxLayout()
+        # Area
+        row = QHBoxLayout()
+        row.addWidget(_heading(tr("Area")))
         self.area = QComboBox()
         self.area.addItem(tr("What the QGIS map shows now"), "canvas")
         self.area.addItem(tr("The extent of a layer"), "layer")
         self.area.currentIndexChanged.connect(self._area_changed)
+        row.addWidget(self.area, 1)
+        right.addLayout(row)
         self.area_layer = QComboBox()
         self.area_layer.currentIndexChanged.connect(self._area_changed)
-        area.addWidget(self.area)
-        area.addWidget(self.area_layer, 1)
-        layout.addLayout(area)
+        right.addWidget(self.area_layer)
         self.area_info = _hint("")
-        layout.addWidget(self.area_info)
+        right.addWidget(self.area_info)
 
-        # 4. How close visitors can zoom: a map scale, chosen from the project
+        # How close visitors can zoom: a map scale, chosen from the project
         # by default, with the project's own map drawn at it.
-        layout.addWidget(_heading(4, tr("How close visitors can zoom")))
-        detail = QHBoxLayout()
-        left = QVBoxLayout()
-        self.auto = QCheckBox(tr("Choose automatically from the project"))
+        row = QHBoxLayout()
+        zoom_heading = _heading(tr("Zoom in to"))
+        zoom_heading.setToolTip(tr("How close visitors can zoom: a QGIS map scale, in the project's CRS."))
+        row.addWidget(zoom_heading)
+        row.addStretch(1)
+        self.auto = QCheckBox(tr("Automatic"))
+        self.auto.setToolTip(tr("Choose the scale from the project: the smallest typical features of the "
+                                "layers on the map clearly visible."))
         self.auto.toggled.connect(self._auto_toggled)
-        left.addWidget(self.auto)
+        row.addWidget(self.auto)
+        right.addLayout(row)
         self.zoom = QSlider(Qt.Orientation.Horizontal)
         self.zoom.setRange(0, len(SCALES) - 1)
         self.zoom.setPageStep(1)
         self.zoom.setTickPosition(QSlider.TickPosition.TicksBelow)
         self.zoom.setTickInterval(1)
         self.zoom.valueChanged.connect(self._zoom_changed)
-        left.addWidget(self.zoom)
+        right.addWidget(self.zoom)
         scales_row = QHBoxLayout()  # under the stops: the first and last at the ends
+        scales_row.setSpacing(0)
         for index, scale in enumerate(SCALES):
             if index:
                 scales_row.addStretch(1)
-            label = QLabel(nice(scale))
+            label = QLabel(short_scale(scale) if index in (0, 3, 6, len(SCALES) - 1) else "")
+            label.setToolTip(nice(scale))
             small = label.font()
-            small.setPointSizeF(small.pointSizeF() * 0.85)
+            small.setPointSizeF(small.pointSizeF() * 0.8)
             label.setFont(small)
             scales_row.addWidget(label)
-        left.addLayout(scales_row)
+        right.addLayout(scales_row)
         self.zoom_info = _hint("")
-        left.addWidget(self.zoom_info)
-        left.addStretch(1)
-        detail.addLayout(left, 1)
-        right = QVBoxLayout()
+        right.addWidget(self.zoom_info)
         self.preview = QLabel()
-        self.preview.setFixedSize(PREVIEW)
+        self.preview.setMinimumSize(PREVIEW_MIN)
+        # The space the layout gives it, not its picture's size (a picture
+        # drawn larger would grow the label and be drawn larger again).
+        self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.preview.setFrameShape(QFrame.Shape.Box)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        right.addWidget(self.preview)
+        self.preview.setToolTip(tr("What visitors see when fully zoomed in, where the area has most detail"))
+        right.addWidget(self.preview, 1)
+        self.preview.installEventFilter(self)
         # While the layers are measured and the preview drawn (in the
         # background: a large project does not freeze the window).
         self.busy = QProgressBar()
         self.busy.setRange(0, 0)
         self.busy.setTextVisible(False)
-        self.busy.setFixedSize(PREVIEW.width(), 6)
+        self.busy.setFixedHeight(6)
+        policy = self.busy.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)  # (the preview keeps its size while it is drawn)
+        self.busy.setSizePolicy(policy)
         self.busy.setVisible(False)
         right.addWidget(self.busy)
-        self.preview_caption = _hint(tr("What visitors see when fully zoomed in"))
-        self.preview_caption.setMaximumWidth(PREVIEW.width())
-        right.addWidget(self.preview_caption)
-        detail.addLayout(right)
-        layout.addLayout(detail)
         self._preview_job = None
         self._measure_task = None
         self._tasks = set()  # (every task until it ends: its Python object must outlive it)
@@ -230,6 +241,7 @@ class SimplePage(QWidget):
         self._auto_timer.setInterval(400)
         self._auto_timer.timeout.connect(self.apply_auto)
         self._reasons = []
+        self._drawn_size = None  # (the preview's size it was last drawn at)
         # (min zoom, max zoom) the automatic detail gave (or new settings'
         # defaults, nobody's choice): "Choose automatically" is ticked only
         # while the window's zooms are these, so zooms set elsewhere (the
@@ -238,58 +250,52 @@ class SimplePage(QWidget):
         self._auto_zooms = None
         self._auto_pending = False
 
-        # 5. Background map
-        layout.addWidget(_heading(5, tr("Background map")))
-        background = QHBoxLayout()
-        self.bg_none = QRadioButton(tr("None: only the project's layers"))
-        self.bg_osm = QRadioButton(tr("OpenStreetMap: streets, water and place names under your layers"))
+        # Background map
+        row = QHBoxLayout()
+        row.addWidget(_heading(tr("Background")))
+        self.bg_none = QRadioButton(tr("None"))
+        self.bg_none.setToolTip(tr("Only the project's layers"))
+        self.bg_osm = QRadioButton(tr("OpenStreetMap"))
+        self.bg_osm.setToolTip(tr("Streets, water and place names under your layers, downloaded for the area "
+                                  "while the map is made (an internet connection is needed then, not later)."))
         self.bg_group = QButtonGroup(self)
         for button in (self.bg_none, self.bg_osm):
             self.bg_group.addButton(button)
-            background.addWidget(button)
+            row.addWidget(button)
             button.toggled.connect(self._background_changed)
-        background.addStretch(1)
-        layout.addLayout(background)
-        layout.addWidget(_hint(tr("OpenStreetMap is downloaded for the area while the map is made "
-                                  "(an internet connection is needed then, not later).")))
+        row.addStretch(1)
+        right.addLayout(row)
 
-        # 6. Folder
-        layout.addWidget(_heading(6, tr("Save in folder")))
-        folder = QHBoxLayout()
+        # Folder
+        row = QHBoxLayout()
+        row.addWidget(_heading(tr("Folder")))
         self.folder = QLineEdit()
+        self.folder.setToolTip(tr("The web map is saved in a folder of its own in this folder. To put it "
+                                  "online, copy that folder to any web server, or use Publish in the "
+                                  "advanced view (Cloudflare R2, S3 or an SSH server)."))
         self.folder.textEdited.connect(self._folder_edited)
-        browse = QPushButton(tr("Browse…"))
+        browse = QPushButton(tr("…"))
+        browse.setToolTip(tr("Browse…"))
+        browse.setMaximumWidth(40)
         browse.clicked.connect(self._browse)
-        folder.addWidget(self.folder, 1)
-        folder.addWidget(browse)
-        layout.addLayout(folder)
+        row.addWidget(self.folder, 1)
+        row.addWidget(browse)
+        right.addLayout(row)
 
-        # Advanced settings in use
-        self.advanced_note = QLabel()
-        self.advanced_note.setWordWrap(True)
-        self.advanced_note.setTextFormat(Qt.TextFormat.RichText)
-        self.advanced_note.linkActivated.connect(lambda _link: self.dialog.set_simple_view(False))
-        layout.addWidget(self.advanced_note)
-
-        layout.addWidget(_hint(tr("To put it online, copy the map's folder to any web server, or use "
-                                  "Publish in the advanced view (Cloudflare R2, S3 or an SSH server).")))
-        layout.addStretch(1)
-
-        # Make it (always in sight)
+        # Make it, open it, close: one row, always in sight.
         bar = QFrame()
-        bar.setFrameShape(QFrame.Shape.StyledPanel)
         bar_layout = QHBoxLayout(bar)
+        bar_layout.setContentsMargins(10, 4, 10, 4)
         self.make = QPushButton(tr("Make web map"))
         font = self.make.font()
         font.setPointSizeF(font.pointSizeF() * 1.2)
         font.setBold(True)
         self.make.setFont(font)
-        self.make.setMinimumHeight(44)
-        self.make.setMinimumWidth(220)
+        self.make.setMinimumHeight(36)
+        self.make.setMinimumWidth(200)
         self.make.setDefault(True)
         self.make.clicked.connect(self.make_map)
         bar_layout.addWidget(self.make)
-        done = bar_layout
         self.open_browser = QPushButton(tr("Open in browser"))
         self.open_browser.clicked.connect(self.dialog.preview)
         self.open_folder = QPushButton(tr("Open folder"))
@@ -298,10 +304,48 @@ class SimplePage(QWidget):
         self.zip.setToolTip(tr("One file with the whole web map, e.g. to send to a colleague or a web host"))
         self.zip.clicked.connect(self.make_zip)
         for button in (self.open_browser, self.open_folder, self.zip):
-            button.setMinimumHeight(44)
-            done.addWidget(button)
-        done.addStretch(1)
+            button.setMinimumHeight(36)
+            bar_layout.addWidget(button)
+        bar_layout.addStretch(1)
+        # Advanced settings in use: named in the tooltip; a click shows them.
+        self.advanced_note = QToolButton()
+        self.advanced_note.setText(tr("ⓘ Advanced settings"))
+        self.advanced_note.setAutoRaise(True)
+        self.advanced_note.clicked.connect(lambda: self.dialog.set_simple_view(False))
+        bar_layout.addWidget(self.advanced_note)
+        self.cancel = QPushButton(tr("Cancel"))
+        self.cancel.clicked.connect(self.dialog.cancel)
+        self.cancel.setVisible(False)  # while a map is made (PublishDialog._busy)
+        bar_layout.addWidget(self.cancel)
+        self.close_button = QPushButton(tr("Close"))
+        self.close_button.clicked.connect(self.dialog.close)
+        bar_layout.addWidget(self.close_button)
         page_layout.addWidget(bar)
+
+    def set_busy(self, busy: bool):
+        """While a map is made: the settings and the buttons but Cancel off."""
+        self.settings_area.setEnabled(not busy)
+        for button in (self.make, self.open_browser, self.open_folder, self.zip, self.advanced_note,
+                       self.close_button):
+            button.setEnabled(not busy)
+        self.cancel.setVisible(busy)
+        self.cancel.setEnabled(busy)
+        if not busy:
+            self.update_buttons()
+            if self.isVisible() and self._drawn_size is not None and self._preview_size() != self._drawn_size:
+                self._preview_timer.start()  # (resized while the map was made: drawing was stopped)
+
+    def eventFilter(self, watched, event):  # noqa: N802 - the preview follows its own size
+        from qgis.PyQt.QtCore import QEvent  # pylint: disable=import-outside-toplevel
+        if watched is self.preview and event.type() == QEvent.Type.Resize and self.isVisible() \
+                and self._drawn_size is not None and self._preview_size() != self._drawn_size:
+            self._preview_timer.start()  # (after the resizing stops)
+        return super().eventFilter(watched, event)
+
+    def _preview_size(self) -> QSize:
+        """The preview's drawing size: the label's inside (the frame left out)."""
+        rect = self.preview.contentsRect()
+        return QSize(max(PREVIEW_MIN.width(), rect.width()), max(PREVIEW_MIN.height(), rect.height()))
 
     # -- reading the window's settings ------------------------------------------------
     def refresh(self):
@@ -517,13 +561,13 @@ class SimplePage(QWidget):
             if auto:  # nothing to measure: the default recommendation
                 self._apply_recommended(5000.0, [])
             self.preview.setPixmap(QPixmap())
-            self.preview.setText(tr("No layer on the map yet"))
+            self.preview.setText(self._nothing_to_preview())
             self._show_busy()
             return
         factor = self._factor()
         scale = scale_of_zoom(factor, self.dialog.e_max_zoom.value())
         task = MeasureTask(layers, QgsRectangle(*extent), factor, self.dialog.e_min_zoom.value(),
-                           self.dialog.project.transformContext(), auto, scale, PREVIEW, self._measured)
+                           self.dialog.project.transformContext(), auto, scale, self._preview_size(), self._measured)
         self._measure_task = task
         if auto:
             self.zoom_info.setText(tr("Measuring the layers to choose how close visitors can zoom…"))
@@ -559,27 +603,34 @@ class SimplePage(QWidget):
         chosen = SCALES[self.zoom.value()]
         label = chosen if zoom_for_scale(factor, chosen) == self.dialog.e_max_zoom.value() else scale
         settings = preview_settings(self.dialog.project, self.published_layers(),
-                                    QgsRectangle(*extent) if extent else None, scale, PREVIEW, centre)
+                                    QgsRectangle(*extent) if extent else None, scale, self._preview_size(), centre)
         if settings is None:
             self.preview.setPixmap(QPixmap())
-            self.preview.setText(tr("No layer on the map yet"))
+            self.preview.setText(self._nothing_to_preview())
             self._show_busy()
             return
         if self._preview_job is not None:
             self._preview_job.cancelWithoutBlocking()
         job = QgsMapRendererParallelJob(settings)
         self._preview_job = job
+        self._drawn_size = self._preview_size()
 
         def done():
             if self._preview_job is job:
                 self.preview.setPixmap(QPixmap.fromImage(job.renderedImage()))
-                self.preview_caption.setText(tr("What visitors see when fully zoomed in ({}), where the "
-                                                "area has most detail").format(nice(label)))
+                self.preview.setToolTip(tr("What visitors see when fully zoomed in ({}), where the "
+                                           "area has most detail").format(nice(label)))
                 self._preview_job = None
                 self._show_busy()
         job.finished.connect(done)
         job.start()
         self._show_busy()
+
+    def _nothing_to_preview(self) -> str:
+        if not self.published_layers():
+            return tr("No layer on the map yet")
+        return tr("No area yet: the QGIS map view is used when the map is made") \
+            if self.area.currentData() == "canvas" else tr("Choose the area")
 
     def _show_busy(self):
         self.busy.setVisible(self._measure_task is not None or self._preview_job is not None)
@@ -635,8 +686,8 @@ class SimplePage(QWidget):
             used.append(tr("a description"))
         self.advanced_note.setVisible(bool(used))
         if used:
-            self.advanced_note.setText(tr("Also uses advanced settings: {} — kept as they are. "
-                                          "<a href='advanced'>Show them</a>").format(", ".join(used)))
+            self.advanced_note.setToolTip(tr("Also uses advanced settings: {} — kept as they are. "
+                                             "Click to show them.").format(", ".join(used)))
 
     def update_buttons(self):
         available = bool(self.dialog._local_map_dir())  # pylint: disable=protected-access
