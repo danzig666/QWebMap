@@ -556,3 +556,34 @@ def test_the_preview_can_be_dragged_to_look_around(plugin, monkeypatch, tmp_path
     assert shown.pixelColor(0, 0) == QColor(0, 0, 255) and shown.pixelColor(5, 5) == QColor(255, 0, 0)
     page._preview_job = None  # pylint: disable=protected-access
     dialog.close()
+
+
+def test_the_first_preview_is_drawn_once_at_its_final_size(plugin, monkeypatch, tmp_path):
+    """The reasons of the automatic detail take lines from the preview: it was
+    drawn at its first size, then again at the smaller one (a heavy project,
+    e.g. a slow web layer, waited for both)."""
+    dialog, _ = _dialog(plugin, monkeypatch, tmp_path)
+    assert dialog.new_settings
+    dialog.profile.view.extent = [2119000, 6019000, 2123000, 6023000]
+    dialog.profile.view.extent_mode = "fixed"
+    page = dialog.simple
+    sizes = []
+    draw = page._draw  # pylint: disable=protected-access
+
+    def counted(centre):
+        sizes.append(page._preview_size())  # pylint: disable=protected-access
+        return draw(centre)
+    monkeypatch.setattr(page, "_draw", counted)
+    dialog.set_simple_view(True, remember=False)
+    dialog.resize(1000, 640)
+    dialog.show()
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and (not sizes or page._measure_task is not None  # pylint: disable=protected-access
+                                           or page._preview_job is not None  # pylint: disable=protected-access
+                                           or page._preview_timer.isActive()):  # pylint: disable=protected-access
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    _settle()
+    assert page.auto.isChecked() and page._reasons  # pylint: disable=protected-access
+    assert sizes == [page.preview.contentsRect().size()], sizes
+    dialog.close()

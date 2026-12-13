@@ -690,6 +690,10 @@ class SimplePage(QWidget):
             return
         if task.auto and task.recommended is not None:
             self._apply_recommended(task.recommended, task.reasons)
+            # The reasons take lines from the preview: its size now, not after
+            # the drawing has started (a heavy project would draw it twice).
+            from qgis.PyQt.QtCore import QEvent  # pylint: disable=import-outside-toplevel
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         panned = self._panned()
         self._draw(task.centre if panned is None else panned)
 
