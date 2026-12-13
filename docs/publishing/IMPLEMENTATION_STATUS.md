@@ -2550,3 +2550,13 @@ Reimplemented, no code copied.
   runs, `_progress_timer` (700 ms) shows its partial image over the moved picture
   (tests/integration/test_publish_dialog_review.py `test_the_preview_can_be_dragged_to_look_around`).
 * `.gitattributes`: `releases/*.zip export-ignore` (GitHub source archives without the plugin zips).
+
+## 4.64.2 — one first preview, zips not committed
+
+* `simple_page._measured`: after the automatic detail's reasons are set, the pending layout requests are
+  sent before drawing, so the preview is drawn at the size left after them (it was drawn at the first
+  size, then again) (tests/integration/test_publish_dialog_review.py
+  `test_the_first_preview_is_drawn_once_at_its_final_size`).
+* Release workflow: `tools/build_release.py --out "${RUNNER_TEMP}/QWebMap-<version>[-<suffix>].zip"` from the
+  commit (variant.json read on a variant branch); `releases/*.zip` removed from the tree and ignored
+  (tests/unit/test_ci_workflows.py `test_release_zips_are_not_committed`). docs/BRANCHES.md step 5.
