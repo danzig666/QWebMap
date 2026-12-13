@@ -587,3 +587,69 @@ def test_the_first_preview_is_drawn_once_at_its_final_size(plugin, monkeypatch, 
     assert page.auto.isChecked() and page._reasons  # pylint: disable=protected-access
     assert sizes == [page.preview.contentsRect().size()], sizes
     dialog.close()
+
+
+def test_slow_layers_are_measured_from_what_was_read_in_time(plugin):  # pylint: disable=unused-argument
+    """A slow database or web service: the measuring stops reading after its
+    time and uses the features read by then (said in the reasons)."""
+    from qgis.core import (Qgis, QgsCoordinateReferenceSystem, QgsFeature,  # pylint: disable=import-outside-toplevel
+                           QgsGeometry, QgsPointXY, QgsRectangle)
+    from q2vt_plugin.src.gui import detail_scale  # pylint: disable=import-error,import-outside-toplevel
+
+    class Slow:
+        @staticmethod
+        def getFeatures(_request):  # noqa: N802
+            n = 0
+            while True:
+                time.sleep(0.002)
+                feature = QgsFeature()
+                point = QgsPointXY(2119000 + n % 400 * 10, 6019000 + n // 400 * 10)
+                feature.setGeometry(QgsGeometry.fromPointXY(point))
+                n += 1
+                yield feature
+    crs = QgsCoordinateReferenceSystem("EPSG:3857")
+    layers = [detail_scale.LayerInput("slow", crs, Qgis.GeometryType.Point, Slow(), 0.0)]
+    box = QgsRectangle(2119000, 6019000, 2123000, 6023000)
+    started = time.monotonic()
+    sample = detail_scale.sample_inputs(layers, box, QgsProject.instance().transformContext(), seconds=0.5)
+    assert time.monotonic() - started < 1.5
+    assert sample.partial and 0 < len(sample.layers[0].features) < detail_scale.POINT_SAMPLE
+    _scale, reasons = detail_scale.recommend_from(sample, box, 559082264.0, 0)
+    assert any("slow to read" in reason for reason in reasons)
+
+
+def test_the_layers_are_read_once_for_the_zoom_and_the_size(plugin, monkeypatch, tmp_path):
+    """Moving the zoom slider or resizing the window draws the preview again
+    without reading the layers again; another area reads them again."""
+    from q2vt_plugin.src.gui import simple_page  # pylint: disable=import-error,import-outside-toplevel
+    dialog, _ = _dialog(plugin, monkeypatch, tmp_path)
+    dialog.profile.view.extent = [2119000, 6019000, 2123000, 6023000]
+    dialog.profile.view.extent_mode = "fixed"
+    page = dialog.simple
+    tasks = []
+    task_class = simple_page.MeasureTask
+
+    def counted(*args, **kwargs):
+        tasks.append(1)
+        return task_class(*args, **kwargs)
+    monkeypatch.setattr(simple_page, "MeasureTask", counted)
+    dialog.set_simple_view(True, remember=False)
+    dialog.resize(1000, 640)
+    dialog.show()
+    _settle()
+    page.wait_for_preview()
+    read = len(tasks)
+    assert read >= 1 and page._sample is not None  # pylint: disable=protected-access
+    page.zoom.setValue(page.zoom.value() - 1)
+    _settle()
+    page.wait_for_preview()
+    dialog.resize(1300, 820)
+    _settle()
+    page.wait_for_preview()
+    assert len(tasks) == read
+    assert page._drawn_size == page.preview.contentsRect().size()  # pylint: disable=protected-access
+    dialog.profile.view.extent = [2119500, 6019500, 2122500, 6022500]
+    page._render_preview()  # pylint: disable=protected-access
+    page.wait_for_preview()
+    assert len(tasks) == read + 1
+    dialog.close()

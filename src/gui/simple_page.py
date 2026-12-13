@@ -31,7 +31,7 @@ TECHNICAL_FIELDS = {"fid", "id", "ogc_fid", "objectid", "gid", "oid", "rowid", "
                     "shape_length", "shape_area", "shape_leng"}
 CHECKED, UNCHECKED = Qt.CheckState.Checked, Qt.CheckState.Unchecked
 
-from .detail_scale import (SCALES, MeasureTask, nearest_index, nice, preview_settings,  # noqa: E402
+from .detail_scale import (SCALES, MeasureTask, measure_sample, nearest_index, nice, preview_settings,  # noqa: E402
                            scale_of_zoom, snapshot, zoom_for_scale)
 
 
@@ -227,6 +227,9 @@ class SimplePage(QWidget):
         self._pan_key = None
         self._drawn_settings = None
         self._drag = None  # (press position, the pixmap then)
+        # The layers read for the measuring, (key, Sample): read once for this
+        # area and these layers while the view is shown (zoom, size: at once).
+        self._sample = None
         self._moved = None  # (the picture moved by the last drag: under its new drawing while it runs)
         self._progress_base = None
         # A slow drawing (a heavy project) shows what is drawn so far, on the
@@ -337,6 +340,10 @@ class SimplePage(QWidget):
         self.close_button.clicked.connect(self.dialog.close)
         bar_layout.addWidget(self.close_button)
         page_layout.addWidget(bar)
+
+    def showEvent(self, event):  # noqa: N802 - the layers read again (edited meanwhile)
+        self._sample = None
+        super().showEvent(event)
 
     def set_busy(self, busy: bool):
         """While a map is made: the settings and the buttons but Cancel off."""
@@ -657,7 +664,18 @@ class SimplePage(QWidget):
         self._preview_timer.stop()
         self.stop_background(wait=False)
         extent = self._extent()
-        layers = snapshot(self.published_layers())
+        published = self.published_layers()
+        key = self._sample_key(extent, published)
+        if extent and self._sample is not None and self._sample[0] == key:
+            # Read already (this area, these layers): worked out at once.
+            factor = self._factor()
+            recommended, reasons, centre = measure_sample(
+                self._sample[1], QgsRectangle(*extent), factor, self.dialog.e_min_zoom.value(), auto,
+                scale_of_zoom(factor, self.dialog.e_max_zoom.value()), self._preview_size())
+            self._show_busy()
+            self._use_measure(auto, recommended, reasons, centre)
+            return
+        layers = snapshot(published)
         if not extent or not layers:
             if auto:  # nothing to measure: the default recommendation
                 self._apply_recommended(5000.0, [])
@@ -669,6 +687,7 @@ class SimplePage(QWidget):
         scale = scale_of_zoom(factor, self.dialog.e_max_zoom.value())
         task = MeasureTask(layers, QgsRectangle(*extent), factor, self.dialog.e_min_zoom.value(),
                            self.dialog.project.transformContext(), auto, scale, self._preview_size(), self._measured)
+        task.key = key
         self._measure_task = task
         if auto:
             self.zoom_info.setText(tr("Measuring the layers to choose how close visitors can zoom…"))
@@ -688,14 +707,25 @@ class SimplePage(QWidget):
             if task.auto:
                 self._show_zoom(preview=False)
             return
-        if task.auto and task.recommended is not None:
-            self._apply_recommended(task.recommended, task.reasons)
+        if task.sample is not None:
+            self._sample = (task.key, task.sample)
+        self._use_measure(task.auto, task.recommended, task.reasons, task.centre)
+
+    def _sample_key(self, extent, layers):
+        """What a sample of the layers was read for: the area and the layers
+        (with their scale ranges)."""
+        return (tuple(extent or ()), tuple((layer.id(), layer.minimumScale() if layer.hasScaleBasedVisibility()
+                                            else 0.0) for layer in layers))
+
+    def _use_measure(self, auto, recommended, reasons, centre):
+        if auto and recommended is not None:
+            self._apply_recommended(recommended, reasons)
             # The reasons take lines from the preview: its size now, not after
             # the drawing has started (a heavy project would draw it twice).
             from qgis.PyQt.QtCore import QEvent  # pylint: disable=import-outside-toplevel
             QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         panned = self._panned()
-        self._draw(task.centre if panned is None else panned)
+        self._draw(centre if panned is None else panned)
 
     def _draw(self, centre):
         from qgis.core import QgsMapRendererParallelJob, QgsRectangle  # pylint: disable=import-outside-toplevel
