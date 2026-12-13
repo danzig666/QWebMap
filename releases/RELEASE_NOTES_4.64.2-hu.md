@@ -16,6 +16,8 @@ településrendezési terv előbeállítása. Leírás: `docs/hu/HESZ.md`.
 
 ### Javítva
 - **Gyorsabb első előnézet** az egyszerű nézetben: megnyitáskor kétszer rajzolódott ki (egyszer, mielőtt a csúszka alatt megjelent a választott nagyítás indoklása, aztán újra a megmaradt méretben). Lassú réteggel, például webes térképréteggel, az előnézet most nagyjából feleannyi idő alatt jelenik meg.
+- **A mérés sosem vár sokáig:** a rétegeket egyszer olvassa be a nagyításhoz és az előnézet helyéhez, legfeljebb 3 másodpercig. A lassú adatbázist vagy webszolgáltatást az addig kapott elemekből méri (a csúszka alatti indoklás ezt jelzi).
+- **A nagyítás csúszkájának mozgatása vagy az ablak átméretezése** már nem olvassa be újra a rétegeket: az előnézet helyét azonnal kiszámolja a már beolvasottakból. Másik terület vagy más rétegek esetén újra beolvassa őket.
 
 ### Változott
 - **Kisebb tároló:** a plugin-zipek már nem kerülnek a tárolóba; a Release munkafolyamat minden kiadás zipjét a saját commitjából készíti el, és ugyanúgy csatolja. A klónok és a forráskód-letöltések már nem nőnek minden kiadással.

@@ -680,7 +680,7 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 This README describes QWebMap **4.64.2**. Newest first:
 
-**4.64.2** — the simple view's first preview is drawn once instead of twice (about half the wait with slow layers); plugin zips are built by the release workflow, not committed.
+**4.64.2** — the simple view's first preview is drawn once instead of twice (about half the wait with slow layers) and measuring reads the layers once, for at most 3 seconds; plugin zips are built by the release workflow, not committed.
 
 **4.64.1** — drag the simple view's preview to look around (double-click goes back); release source downloads without the earlier plugin zips (29 MB instead of 425 MB).
 

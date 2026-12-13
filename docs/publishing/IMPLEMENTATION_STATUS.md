@@ -2560,3 +2560,8 @@ Reimplemented, no code copied.
 * Release workflow: `tools/build_release.py --out "${RUNNER_TEMP}/QWebMap-<version>[-<suffix>].zip"` from the
   commit (variant.json read on a variant branch); `releases/*.zip` removed from the tree and ignored
   (tests/unit/test_ci_workflows.py `test_release_zips_are_not_committed`). docs/BRANCHES.md step 5.
+* `detail_scale.sample_inputs`: one read per layer (3000 features, 20000 points; `READ_SECONDS` 3 s shared
+  by the layers, `Sample.partial` said in the reasons); `recommend_from` / `centre_from` / `measure_sample`
+  from it. `simple_page._sample` (key: area, layer ids and scale ranges; cleared when shown): the zoom and
+  the size worked out at once without a task (tests `test_slow_layers_are_measured_from_what_was_read_in_time`,
+  `test_the_layers_are_read_once_for_the_zoom_and_the_size`).
