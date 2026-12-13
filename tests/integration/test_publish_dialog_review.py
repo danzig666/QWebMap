@@ -260,7 +260,7 @@ def test_the_simple_view_exports_locally_whatever_the_destination(plugin, monkey
     monkeypatch.setattr(dialog, "publish", lambda: calls.append("publish"))
     dialog.simple.make_map()
     assert calls == ["local"]
-    assert "online destination" in dialog.simple.advanced_note.text()
+    assert "online destination" in dialog.simple.advanced_note.toolTip()
     dialog.close()
 
 
@@ -450,4 +450,45 @@ def test_a_zip_of_a_file_dated_before_1980_is_said(plugin, monkeypatch, tmp_path
     assert dialog.simple.make_zip() == ""
     assert warned and "1980" in warned[0]
     assert not (tmp_path / "web_maps" / "terv.zip").exists()
+    dialog.close()
+
+
+def test_the_simple_view_fits_a_laptop_screen_without_scrolling(plugin, monkeypatch, tmp_path):
+    """Everything in one screen at 1000 x 640 (a 1366 x 768 laptop): no scroll
+    area, the Make web map button and Close in sight; the window is not held
+    wide by the hidden advanced view; Cancel only while a map is made; the
+    preview is drawn at its own size and follows the window's."""
+    from qgis.PyQt.QtWidgets import QScrollArea  # pylint: disable=import-outside-toplevel
+    dialog, _ = _dialog(plugin, monkeypatch, tmp_path)
+    dialog.profile.view.extent = [2119000, 6019000, 2123000, 6023000]
+    dialog.profile.view.extent_mode = "fixed"
+    dialog.set_simple_view(True, remember=False)
+    page = dialog.simple
+    assert page.findChild(QScrollArea) is None
+    assert dialog.minimumSizeHint().width() <= 1000 and dialog.minimumSizeHint().height() <= 600
+    dialog.resize(1000, 640)
+    dialog.show()
+    _settle()
+    page.wait_for_preview()
+    for widget in (page.make, page.close_button, page.folder, page.bg_osm, page.preview):
+        corner = widget.mapTo(dialog, widget.rect().bottomRight())
+        assert widget.isVisible() and corner.y() <= dialog.height() and corner.x() <= dialog.width(), widget
+    assert not dialog.btn_close.isVisible() and not dialog.btn_cancel.isVisible()
+    assert not page.cancel.isVisible()
+    dialog._busy(True)  # pylint: disable=protected-access
+    assert page.cancel.isVisible() and page.cancel.isEnabled() and not page.make.isEnabled()
+    assert not page.settings_area.isEnabled() and not page.close_button.isEnabled()
+    dialog._busy(False)  # pylint: disable=protected-access
+    assert not page.cancel.isVisible() and page.make.isEnabled()
+    _settle()
+    page.wait_for_preview()
+    first = page._drawn_size  # pylint: disable=protected-access
+    assert first == page.preview.contentsRect().size()
+    dialog.resize(1300, 820)
+    _settle()
+    page.wait_for_preview()
+    assert page._drawn_size == page.preview.contentsRect().size()  # pylint: disable=protected-access
+    assert page._drawn_size.width() > first.width() and page._drawn_size.height() > first.height()  # pylint: disable=protected-access
+    dialog.set_simple_view(False, remember=False)
+    assert dialog.btn_close.isVisible()
     dialog.close()

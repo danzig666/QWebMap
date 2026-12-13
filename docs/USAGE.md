@@ -20,19 +20,22 @@ QWebMap publishes a QGIS project as a fast, accurate web map: vector tiles in on
 
 The simple view makes the web map **in a folder on this computer**, whatever the advanced view's *Destination* says. To put it online, copy that folder to any web server, or use **Publish** in the advanced view.
 
+Everything fits in one screen without scrolling (a laptop screen of 1366 × 768 is enough): the title and layers on the left, the area, zoom, preview, background and folder on the right, and one row of buttons at the bottom. The explanations of each setting are in their tooltips (hold the mouse over it).
+
 - **Title** — The map's title. The address name (slug) is made from it.
-- **Layers** — The project's layers, in the order of the QGIS layer list. **On the map**: the layer is published. **Show its information when clicked**: a click on a feature shows its attributes (all fields except ids and technical ones such as `fid`); ticking it also puts the layer on the map. Anyone who opens the map can see this information. **Use the layers visible in QGIS** ticks exactly the layers visible in the QGIS layer list.
+- **Layers** — The project's layers, in the order of the QGIS layer list. **On map**: the layer is published. **Info on click**: a click on a feature shows its attributes (all fields except ids and technical ones such as `fid`); ticking it also puts the layer on the map. Anyone who opens the map can see this information. **Use visible in QGIS** ticks exactly the layers visible in the QGIS layer list.
 - **Area** — *What the QGIS map shows now* (the map view each time the map is made) or *The extent of a layer*. Its size and the number of tiles are shown below it. A drawn or frozen area set in the advanced view is shown as such.
-- **How close visitors can zoom** — As a map scale, from 1:100 000 to 1:500, in the scales of your project (its CRS), like the scale box of QGIS. The map always opens showing the whole area; the farthest zoom out follows from the area.
-  - **Choose automatically from the project** (on for new settings) — The scale at which the smallest typical features of the published layers are clearly visible (about 40 pixels), at least the detail a layer needs that only appears when zoomed in (its scale range), and less detail for a very large area so the map stays quick to make. The reasons are written under the slider. The choice is kept with the project. Moving the slider turns it off.
-  - The **preview** beside it draws the published layers as QGIS does, at that scale, where the area has most detail: what visitors see when fully zoomed in (without the background map).
-- **Background map** — *None* (only the project's layers) or *OpenStreetMap* (streets, water and place names under your layers; downloaded for the area while the map is made, so an internet connection is needed then).
-- **Save in folder** — Where the map is written (a folder named after the address inside it).
-- **Also uses advanced settings: …** — Shown when the project uses settings the simple view does not show (a drawn area, the parcel report, web basemaps, an online destination, documents, a description). They are kept and used; **Show them** opens the advanced view.
+- **Zoom in to** — How close visitors can zoom, as a map scale, from 1:100 000 to 1:500, in the scales of your project (its CRS), like the scale box of QGIS. The map always opens showing the whole area; the farthest zoom out follows from the area.
+  - **Automatic** (on for new settings) — The scale at which the smallest typical features of the published layers are clearly visible (about 40 pixels), at least the detail a layer needs that only appears when zoomed in (its scale range), and less detail for a very large area so the map stays quick to make. The reasons are written under the slider (and in its tooltip). The choice is kept with the project. Moving the slider turns it off.
+  - The **preview** below it fills the rest of the column (it grows with the window) and draws the published layers as QGIS does, at that scale, where the area has most detail: what visitors see when fully zoomed in (without the background map). Its tooltip says which scale and place it shows.
+- **Background** — *None* (only the project's layers) or *OpenStreetMap* (streets, water and place names under your layers; downloaded for the area while the map is made, so an internet connection is needed then).
+- **Folder** — Where the map is written (a folder named after the address inside it); **…** chooses another one.
+- **ⓘ Advanced settings** (next to **Close**) — Shown when the project uses settings the simple view does not show (a drawn area, the parcel report, web basemaps, an online destination, documents, a description). Its tooltip lists them. They are kept and used; a click opens the advanced view.
 - **Make web map** — Makes the web map in the folder. No questions are asked on the way (the area's size is shown beside it); warnings about a heavy map still are.
 - **Open in browser** — Opens the map made in the folder (also one made earlier), served from this computer.
 - **Open folder** — Opens the map's folder.
 - **Make a ZIP to send** — One ZIP file of the map's folder next to it, e.g. to send to a colleague or a web host, and opens the folder holding it.
+- **Cancel** (only while the map is being made) stops it; **Close** closes the window.
 
 ## Map tab
 
