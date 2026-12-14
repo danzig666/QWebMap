@@ -2565,3 +2565,13 @@ Reimplemented, no code copied.
   from it. `simple_page._sample` (key: area, layer ids and scale ranges; cleared when shown): the zoom and
   the size worked out at once without a task (tests `test_slow_layers_are_measured_from_what_was_read_in_time`,
   `test_the_layers_are_read_once_for_the_zoom_and_the_size`).
+
+## 4.64.3 — empty map, field table
+
+* `publish_dialog.map_is_empty` (no layer ticked, no Protomaps basemap, no ticked web basemap) and
+  `_update_make_buttons` (Export locally, Publish, simple Make web map; reason in the tooltip): after a
+  tick (`_tree_changed`), a basemap change (`_refresh_basemap_initial`), `_populate`, `showEvent` and
+  the end of `_busy`.
+* `i_fields`: minimum height for its header and 12 rows; the Interaction tab scrolls
+  (tests/integration/test_publish_dialog_review.py `test_an_empty_map_cannot_be_made`,
+  `test_the_field_table_has_room_for_its_fields`).

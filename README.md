@@ -678,7 +678,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.64.2**. Newest first:
+This README describes QWebMap **4.64.3**. Newest first:
+
+**4.64.3** — Export, Publish and Make web map are grayed out while the map is empty; a taller field table in the Interaction tab.
 
 **4.64.2** — the simple view's first preview is drawn once instead of twice (about half the wait with slow layers) and measuring reads the layers once, for at most 3 seconds; plugin zips are built by the release workflow, not committed.
 
