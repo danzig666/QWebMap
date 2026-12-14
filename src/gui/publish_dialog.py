@@ -1683,6 +1683,8 @@ class PublishDialog(QDialog):
             self._sync_group_publish(self.tree.invisibleRootItem())
         finally:
             self.tree.blockSignals(False)
+        if column == COL_PUBLISH or item.data(0, GROUP_ROLE):
+            self._update_make_buttons()
 
     def _legend_changed(self, layer_id, shown: bool):
         """The Map tab's Legend column and the Interaction tab's "Show in the
@@ -1866,6 +1868,10 @@ class PublishDialog(QDialog):
                                                  tr("Search"), tr("Feature key"), tr("Filter")])
         self.i_fields.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.i_fields.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        # Room for about 12 fields (the tab scrolls when the window is lower):
+        # squeezed to a header and a row or two, it could not be used.
+        self.i_fields.setMinimumHeight(self.i_fields.horizontalHeader().sizeHint().height()
+                                       + 12 * self.i_fields.verticalHeader().defaultSectionSize() + 4)
         fields_note = QLabel(tr("Only checked fields become public (popup, search, filter). "
                                 "The feature key should be unique and never empty, e.g. a "
                                 "parcel number; without one, feature links only work in the "
@@ -2645,7 +2651,32 @@ class PublishDialog(QDialog):
             widget.setEnabled(on)
         self._refresh_basemap_initial()
 
+    def map_is_empty(self) -> bool:
+        """No layer to publish and no background map: nothing to make."""
+        if any(item.checkState(COL_PUBLISH) == CHECKED for item in self._tree_items()):
+            return False
+        if getattr(self, "b_kind", None) is not None and self.b_kind.currentData() not in (None, "none"):
+            return False
+        return getattr(self, "b_xyz", None) is None or not self._xyz_rows()
+
+    def _update_make_buttons(self):
+        """Export locally, Publish (and the simple view's Make web map) off
+        while the map would be empty; a running export decides otherwise."""
+        if getattr(self, "btn_cancel", None) is None or self.btn_cancel.isEnabled():
+            return  # (busy: _busy decides)
+        empty = self.map_is_empty()
+        why = tr("The map is empty: tick a layer to publish (or choose a background map).")
+        buttons = [self.btn_export, self.btn_publish]
+        if getattr(self, "simple", None) is not None:
+            buttons.append(self.simple.make)
+        for button in buttons:
+            if button.property("q2vtTip") is None:
+                button.setProperty("q2vtTip", button.toolTip())
+            button.setEnabled(not empty)
+            button.setToolTip(why if empty else button.property("q2vtTip"))
+
     def _refresh_basemap_initial(self, *_):
+        self._update_make_buttons()  # (a background map alone is a map)
         current, current_text = self.b_initial.currentData(), self.b_initial.currentText()
         self.b_initial.blockSignals(True)
         self.b_initial.clear()
@@ -3101,6 +3132,7 @@ class PublishDialog(QDialog):
         self.simple.settings_loaded(False, automatic=False)
         if self.is_simple_view():
             self.simple.refresh()
+        self._update_make_buttons()
 
     def _tab_changed(self, index):
         if self.tabs.widget(index) is not None and self.tabs.tabText(index) == tr("Interaction"):
@@ -3602,6 +3634,8 @@ class PublishDialog(QDialog):
         self.btn_simple.setEnabled(not busy)
         self.btn_advanced.setEnabled(not busy)
         self.btn_cancel.setEnabled(busy)
+        if not busy:
+            self._update_make_buttons()
 
     def _block_qgis(self, block: bool):
         """The local export runs here, on the main thread, and keeps QGIS
@@ -4340,6 +4374,7 @@ class PublishDialog(QDialog):
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
         self._give_up_drawing()  # opened again (Web menu) while drawing
+        self._update_make_buttons()  # (the layers may have changed while it was closed)
 
     def done(self, result):  # every close of a shown window: Close, title bar ✕ and Escape
         if self.feedback is not None:
