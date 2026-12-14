@@ -653,3 +653,48 @@ def test_the_layers_are_read_once_for_the_zoom_and_the_size(plugin, monkeypatch,
     page.wait_for_preview()
     assert len(tasks) == read + 1
     dialog.close()
+
+
+def test_an_empty_map_cannot_be_made(plugin, monkeypatch, tmp_path):
+    """No layer to publish and no background map: Export locally, Publish and
+    Make web map are off (with the reason); a layer or a background map
+    alone turns them on."""
+    from q2vt_plugin.src.gui.publish_dialog import COL_PUBLISH  # pylint: disable=import-error,import-outside-toplevel
+    dialog, _ = _dialog(plugin, monkeypatch, tmp_path)
+    dialog.show()
+    page = dialog.simple
+    buttons = (dialog.btn_export, dialog.btn_publish, page.make)
+    assert all(button.isEnabled() for button in buttons)
+    item = next(dialog._tree_items())  # pylint: disable=protected-access
+    item.setCheckState(COL_PUBLISH, Qt.CheckState.Unchecked)
+    dialog.b_kind.setCurrentIndex(dialog.b_kind.findData("none"))
+    assert dialog.map_is_empty()
+    assert not any(button.isEnabled() for button in buttons)
+    assert "empty" in dialog.btn_export.toolTip()
+    dialog._busy(True)  # pylint: disable=protected-access
+    dialog._busy(False)  # pylint: disable=protected-access
+    assert not any(button.isEnabled() for button in buttons)  # (still empty after an export)
+    dialog.b_kind.setCurrentIndex(dialog.b_kind.findData("protomaps"))
+    assert all(button.isEnabled() for button in buttons) and "empty" not in dialog.btn_export.toolTip()
+    dialog.b_kind.setCurrentIndex(dialog.b_kind.findData("none"))
+    page.bg_osm.setChecked(True)  # (the simple view's background)
+    assert page.make.isEnabled()
+    page.bg_none.setChecked(True)
+    assert not page.make.isEnabled()
+    item.setCheckState(COL_PUBLISH, Qt.CheckState.Checked)
+    assert all(button.isEnabled() for button in buttons)
+    dialog.close()
+
+
+def test_the_field_table_has_room_for_its_fields(plugin, monkeypatch, tmp_path):
+    """The Interaction tab's field table was squeezed to its header and a row
+    or two: room for about 12 fields, the tab scrolls instead."""
+    dialog, _ = _dialog(plugin, monkeypatch, tmp_path)
+    dialog.set_simple_view(False, remember=False)
+    dialog.resize(1300, 700)
+    dialog.show()
+    dialog.tabs.setCurrentIndex(1)
+    _settle(0.2)
+    row = dialog.i_fields.verticalHeader().defaultSectionSize()
+    assert dialog.i_fields.height() >= dialog.i_fields.horizontalHeader().height() + 12 * row
+    dialog.close()
