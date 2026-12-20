@@ -303,8 +303,13 @@ def test_zoomed_out_load_dialog_applies_the_checked_limits(plugin, monkeypatch, 
     assert window.apply_button.isEnabled() and "1:" in window.changes_label.text()
     now, after = window.load_now_after()
     assert now == 2_900_000 and 0 < after <= now
-    window.show_layers(True)
-    assert window.pages.currentIndex() == 1
+    from qgis.PyQt.QtGui import QGuiApplication
+    area = QGuiApplication.primaryScreen().availableGeometry()
+    for on in (True, False):  # either page sits in the middle of the screen, not off to a side
+        window.show_layers(on)
+        assert window.pages.currentIndex() == int(on)
+        assert abs(window.geometry().center().x() - area.center().x()) <= 2
+        assert window.geometry().left() >= area.left() and window.geometry().top() >= area.top()
     # The Visible scales dialog shows and returns the labels limit too.
     from q2vt_plugin.src.gui.scale_range import ScaleRangeDialog  # pylint: disable=import-error
     scales = ScaleRangeDialog(None, 25000.0, 0.0, 1, "", None, 4000.0)
