@@ -312,9 +312,10 @@ Every setting, publishing online included.
   their groups, and *Only published layers* hides the rest. The *Interaction* tab lists the
   published layers by name, with a find box when there are more than 10. Every layer drop-down
   (extent, house numbers, parcel report, terrain, WMS) takes typing and lists the matching layers.
-- **Zoomed-out load…** (*Map* tab): every layer's zooms, of its features and of its labels, and how
-  it is drawn zoomed out, can be changed by hand, not only the suggested ones; the lowest zoom
-  removes a limit (see [Tools for big maps](#tools-for-big-maps)).
+- **Speed when zoomed out…** (*Map* tab): one question (*What should visitors see when zoomed
+  out?*) with what each answer loads, and behind *Choose layer by layer…* every layer's scales, of
+  its features and of its labels, and how it is drawn zoomed out, all changeable by hand
+  (see [Tools for big maps](#tools-for-big-maps)).
 - **Zoomed out** (*Map* tab → *Zoomed out* column, or *Selected layers → Zoomed out…*): below a
   zoom, a dense vector layer is drawn **merged** (the features of one style joined into one shape
   per tile: much lighter; the outlines between them and their popups are gone there) or as an
@@ -581,21 +582,26 @@ Off by default (turn them on on *Interaction → Viewer*):
 ### Tools for big maps
 
 <p align="center">
-<img width="800" alt="The Zoomed-out load window: an explanation, a Find a layer box and a speed slider from 'slow, showing much' to 'fast, showing little' set to Fast; a table with, for each published layer, its features, its busiest zoomed-out tile, the zoom its features are drawn from, how it is drawn zoomed out (Buildings as an image below z16, Land use merged below z15, the others every feature), its labels zoomed out and the zoom its labels are drawn from (a ticked suggestion for Roads: labels from z13, 1:36 000); the heaviest tile now (about 32 KB) and with the checked limits (about 27 KB); the buttons Apply the checked settings and Cancel" src="docs/images/zoomed-out-load.png" />
-<br><sub>The <i>Zoomed-out load</i> window.</sub>
+<img width="700" alt="The Speed of the web map when zoomed out window. A yellow box: Zoomed out, this map would be slow; 4 of your 6 layers have so many small things that a visitor who sees the whole area must load about 4.3 MB at once. The question What should visitors see when zoomed out? with the answers Leave it as it is (4.3 MB loaded at once), Balanced (recommended), selected (387 KB) and As fast as possible (101 KB). Under it, What changes with Balanced: Parcels appears when zoomed in to 1:18 000, labels from 1:1 100; House numbers, Trees and Buildings appear when zoomed in to 1:9 000; Zoning and Streets: no change. A link Choose layer by layer and the buttons Apply and Cancel" src="docs/images/zoomed-out-load.png" />
+<br><sub><i>Speed when zoomed out…</i>: one question, and what each answer loads.</sub>
 </p>
 
-- **Zoomed-out load** (*Map* tab → *Zoomed-out load…*, and before each export): estimates which
-  layers make the web map slow when zoomed out and each layer's share of the heaviest tile, and
-  suggests per layer a zoom from which its features, or only its labels, are drawn, and, for a
-  layer that is heavy but still worth seeing, how to draw it lighter (*Drawn zoomed out*: merged
-  for polygons with plain fills of a few styles, image otherwise; the tooltip says why). *Apply the
-  checked settings* puts them into the *Scales* and *Zoomed out* columns. It runs again only when
-  something it reads changed. Only the web map changes, not the QGIS project. A slider
-  (*Zoomed out, the web map should be:* slow, showing much … fast, showing little) sets how much
-  is hidden zoomed out; zoomed in, everything is shown either way. Before an export, a map that
-  will be slow zoomed out is pointed out, with *Make it faster…*; *Don't check this before
-  exports* turns the check off.
+<p align="center">
+<img width="900" alt="The layer by layer page: a Suggest for me slider from show more to faster map, bars for what is loaded now (4.3 MB) and after (398 KB), and a table with, for each layer, why it is slow or fine (40 000 areas: too small to see until 1:18 000), the scale it appears from, how it is drawn when zoomed out (Buildings: Merged together until 1:9 000; the others: Every single feature) and the scale its labels appear from" src="docs/images/zoomed-out-layers.png" />
+<br><sub><i>Choose layer by layer…</i>: every layer, with scales as QGIS writes them.</sub>
+</p>
+
+- **Speed when zoomed out** (*Map* tab → *Speed when zoomed out…*, and before each export):
+  estimates which layers make the web map slow when the whole area is on screen and asks one
+  question, *What should visitors see when zoomed out?* (leave it as it is, balanced, as fast as
+  possible), with what a visitor loads at once for each answer and a plain list of what changes.
+  *Choose layer by layer…* shows every layer: why it is slow, the scale it appears from, whether it
+  is drawn lighter (*Merged together* or *As a picture*) until a scale, and the scale its labels appear
+  from; a slider suggests them again, from "show more" to "faster map". *Apply* puts them into the
+  *Scales* and *Zoomed out* columns. It runs again only when something it reads changed. Only the
+  web map changes, not the QGIS project; zoomed in, everything is shown either way. Before an export, a map that
+  would be slow zoomed out is pointed out, with *Make it fast* (one click), *Let me choose…* and
+  *Keep everything*; unticking *Check this before every export* turns the check off.
 - **Merged or image zoomed out** (*Zoomed out* column): keeps a dense layer visible instead of
   hiding it. On a test layer of 100,000 parcels below zoom 15: every feature 31 MB of tiles, the
   map settling in 2–12 s at zooms 11–14 and 359 MB of browser memory; merged 18 MB, 0.1–1.1 s and
@@ -678,7 +684,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.64.3**. Newest first:
+This README describes QWebMap **4.65.0**. Newest first:
+
+**4.65.0** — the zoomed-out window in plain words: one question (*What should visitors see when zoomed out?*) with what each answer loads; *Choose layer by layer…* with scales instead of zooms and tick boxes; *Make it fast* in one click before an export.
 
 **4.64.3** — Export, Publish and Make web map are grayed out while the map is empty; a taller field table in the Interaction tab.
 

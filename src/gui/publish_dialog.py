@@ -664,9 +664,9 @@ class PublishDialog(QDialog):
                                       "(also visible at start); the hidden ones are no longer published"))
         publish_visible.clicked.connect(self.publish_visible_layers)
         bulk_row.addWidget(publish_visible)
-        zoom_load_button = QPushButton(tr("Zoomed-out load…"))
+        zoom_load_button = QPushButton(tr("Speed when zoomed out…"))
         zoom_load_button.setToolTip(tr(
-            "Which layers make the web map slow when zoomed out, and from which zoom their features, "
+            "Which layers make the web map slow when zoomed out, and from which map scale their features, "
             "or only their labels, are worth drawing; the suggestions can be applied with one click"))
         zoom_load_button.clicked.connect(lambda: self.analyse_zoom_load())
         bulk_row.addWidget(zoom_load_button)
@@ -904,9 +904,18 @@ class PublishDialog(QDialog):
         if not slow:
             self._zoom_load_handled = current
             return True
-        answer, remind = self._ask_zoom_load(slow)
+        from .zoom_load_dialog import ZoomLoadDialog  # pylint: disable=import-outside-toplevel
+        suggested = ZoomLoadDialog(self, loads, factor, (profile.view.min_zoom, profile.view.max_zoom))
+        answer, remind = self._ask_zoom_load(slow, *suggested.load_now_after())
         if not remind:
             QgsSettings().setValue(self.ZOOM_LOAD_CHECK_KEY, False)
+        if answer == "fast":  # the suggestions as they are, then the export
+            self.apply_zoom_limits(suggested.chosen())
+            self.apply_zoomed_out(suggested.chosen_modes())
+            self._zoom_load_handled = self._zoom_load_fingerprint()
+            suggested.deleteLater()
+            return True
+        suggested.deleteLater()
         if answer == "faster":
             # Its window cancelled: the export too (asked about once: the next
             # export goes on as it is).
@@ -978,40 +987,14 @@ class PublishDialog(QDialog):
         box.exec()
         return box.clickedButton() is anyway
 
-    def _ask_zoom_load(self, slow):
-        """("faster" | "as-is" | "cancel", remind again)."""
-        from .zoom_load_dialog import short_name  # pylint: disable=import-outside-toplevel
-        lines = []
-        for load in slow[:5]:
-            parts = []
-            if load.suggested_from is not None:
-                parts.append(tr("features from zoom {} (now {})").format(load.suggested_from, load.shown_from))
-            if load.mode_suggested():
-                parts.append((tr("merged below zoom {}") if load.suggested_mode == "merged"
-                              else tr("as images below zoom {}")).format(load.suggested_mode_below))
-            if load.suggested_labels_from is not None:
-                parts.append(tr("labels from zoom {} (now {})").format(load.suggested_labels_from,
-                                                                       load.labels_from))
-            lines.append("• {}: {}".format(short_name(load.name, 40), ", ".join(parts)))
-        if len(slow) > 5:
-            lines.append(tr("… and {} more").format(len(slow) - 5))
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle(tr("Zoomed-out load"))
-        box.setText(tr("The web map will be slow when zoomed out: {} layer(s) put more into a tile "
-                       "than is worth loading and drawing there. Hiding them when zoomed out beyond "
-                       "these zooms, or drawing them merged or as images there, makes the map faster:").format(len(slow)) + "\n\n" + "\n".join(lines))
-        faster = box.addButton(tr("Make it faster…"), QMessageBox.ButtonRole.AcceptRole)
-        as_is = box.addButton(tr("Export as it is"), QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(faster)
-        check = QCheckBox(tr("Don't check this before exports (the Map tab's Zoomed-out load… button "
-                             "still does)"))
-        box.setCheckBox(check)
+    def _ask_zoom_load(self, slow, now: float = 0.0, after: float = 0.0):
+        """("fast" | "faster" | "as-is" | "cancel", remind again): make it
+        fast with the suggestions, choose layer by layer, keep everything, or
+        no export. ``now``, ``after``: what the heaviest view loads."""
+        from .zoom_load_dialog import SlowMapQuestion  # pylint: disable=import-outside-toplevel
+        box = SlowMapQuestion(self, [load.name for load in slow], now, after)
         box.exec()
-        clicked = box.clickedButton()
-        answer = "faster" if clicked is faster else "as-is" if clicked is as_is else "cancel"
-        return answer, not check.isChecked()
+        return box.answer, box.remind
 
     def _estimate_zoom_load(self):
         """(profile, loads, factor) of the published vector layers, or None
@@ -1028,10 +1011,10 @@ class PublishDialog(QDialog):
         cached = self._zoom_load_cache
         if current is not None and cached is not None and cached[0] == current:
             return cached[1]  # nothing it reads changed: the same estimate
-        self.status.setText(tr("Estimating the zoomed-out load…"))
+        self.status.setText(tr("Estimating how heavy the map is when zoomed out…"))
         from qgis.PyQt.QtWidgets import QProgressDialog  # pylint: disable=import-outside-toplevel
-        waiting = QProgressDialog(tr("Estimating the zoomed-out load…"), tr("Cancel"), 0, 1, self)
-        waiting.setWindowTitle(tr("Zoomed-out load"))
+        waiting = QProgressDialog(tr("Estimating how heavy the map is when zoomed out…"), tr("Cancel"), 0, 1, self)
+        waiting.setWindowTitle(tr("Speed when zoomed out"))
         waiting.setWindowModality(Qt.WindowModality.WindowModal)
         waiting.setMinimumDuration(400)  # shown only when it takes a while
         waiting.setFixedWidth(460)  # a long layer name does not widen (and shift) it
@@ -1040,7 +1023,7 @@ class PublishDialog(QDialog):
         def progress(done, total, name):
             waiting.setMaximum(max(1, total))
             waiting.setValue(done)
-            waiting.setLabelText(tr("Estimating the zoomed-out load…\nLayer {} of {}: {}").format(
+            waiting.setLabelText(tr("Estimating how heavy the map is when zoomed out…\nLayer {} of {}: {}").format(
                 done + 1, total, short_name(name, 48)))
             QApplication.processEvents()
             return not waiting.wasCanceled()
@@ -1049,7 +1032,7 @@ class PublishDialog(QDialog):
         finally:
             waiting.close()
         if result is None:
-            self.status.setText(tr("Zoomed-out load: cancelled."))
+            self.status.setText(tr("Speed when zoomed out: cancelled."))
             return None
         self.status.setText("")
         estimate = (profile,) + tuple(result)

@@ -12,7 +12,7 @@ QWebMap publishes a QGIS project as a fast, accurate web map: vector tiles in on
 6. **Publish online** (optional). On the **Destination** tab choose *Cloudflare R2* (see **Step-by-step: set up Cloudflare R2…**), *Other S3-compatible storage* or *SSH / SFTP server*. Fill in the fields and click **Test connection**. On the **Review** tab check what becomes public and tick the approval. Click **Publish**, then **Copy link**.
 7. **Save the project.** The settings live in the project file. Save it after **Save settings** or **Close**.
 
-> If the map is slow when zoomed out, use **Zoomed-out load…** on the Map tab (the export also offers it). For a raster layer (scanned plan, orthophoto), keep **Sharpest detail** at *Like the image*. Each extra zoom level makes about 4× more tiles.
+> If the map is slow when zoomed out, use **Speed when zoomed out…** on the Map tab (the export also offers it). For a raster layer (scanned plan, orthophoto), keep **Sharpest detail** at *Like the image*. Each extra zoom level makes about 4× more tiles.
 
 ## Simple view
 
@@ -68,7 +68,7 @@ The text below the extent buttons gives the area's size in km and its bounds in 
 - **Use as start view** — Sets "At start" to exactly the theme's visible layers. Because ticking At start publishes a layer, the theme's layers also become published.
 - **Selected layers** — Menu of bulk changes for the selected rows (see the menu entries below). Right-clicking the list opens the same menu.
 - **Publish the visible layers** — Publishes exactly the layers visible in the QGIS Layers panel now and makes them visible at start. A layer in a hidden group counts as hidden. All other layers are unpublished.
-- **Zoomed-out load…** — Estimates which published vector layers slow the map down when zoomed out, and suggests limits (see the dialog below).
+- **Speed when zoomed out…** — Estimates which published vector layers slow the web map down when the whole area is on screen, and offers to make it faster (see the dialog below).
 - **Filter layers by name…** — Shows only layers whose name contains the text (case- and accent-insensitive), plus the groups that hold them. If a group's name matches, the whole group shows.
 - **Only published layers** — Hides layers that are not published.
 
@@ -102,17 +102,25 @@ Right-click / **Selected layers** menu (a selected group applies to all its visi
 
 With several rows selected, a limit appears only if every row has the same value. A limit you leave unchanged keeps each row's own value. Only the web map changes; the QGIS project does not.
 
-### Zoomed-out load of the web map (dialog)
+### Speed of the web map when zoomed out (dialog)
 
-- **Find a layer…** — Filters the rows by layer name. Hidden rows keep their ticks.
-- **Zoomed out, the web map should be:** — Slider from "slow, showing much" to "fast, showing little": Very slow, Slow, Balanced (the default), Fast, Very fast. Moving it recalculates the suggestions and replaces zooms you set by hand. The position is remembered.
-- **Layer** / **Features** — Layer name and its feature count in the extent.
-- **Busiest tile, zoomed out** — The layer's share of the heaviest tile at its current first zoom, in features and KB/MB. A layer already drawn merged or as images there shows that ("merged, 30 KB", "image, no vector data").
-- **Features from** — Tick box and zoom: hides the layer (features and labels) when zoomed out beyond this zoom. Suggested changes come ticked. Changing the zoom ticks the box. The lowest zoom means no limit.
-- **Drawn zoomed out** — Tick box, mode and zoom: keeps a heavy layer visible but lighter below the zoom (sets the Zoomed out column): **Merged** or **Image**. Merged is suggested only for polygon layers drawn with plain fills of up to 64 styles; outlines (the ones between features would be lost), pattern, gradient and other special fills, draw effects and data-defined styling get Image (the tooltip says why; Merged can still be chosen). Suggested where the layer is heavy but its features are not specks, below the first zoom where every feature is light enough; it comes ticked when it draws zooms that Features from does not hide. Untick Features from to keep the layer visible at every zoom out. **Every feature** removes a mode already set.
-- **Labels, zoomed out** — Labels in the heaviest tile and about how many fit.
-- **Labels from** — Tick box and zoom: hides only the labels when zoomed out beyond this zoom.
-- **Apply the checked settings** — Writes the ticked zooms into the Scales column as scales and the ticked drawing modes into the Zoomed out column. The summary line compares the heaviest tile before and after.
+The window opens with one question; the details are one click away. Scales are written as QGIS writes them (1:18 000); tooltips give the zoom level.
+
+- **What should visitors see when zoomed out?** — The top of the window says whether the map would be slow and why (how many layers have many things too small to see, and about how much a visitor loads at once). Choose an answer; each shows what a visitor would load at once with it:
+  - **Leave it as it is** — Nothing changes.
+  - **Balanced  (recommended)** — Small things appear as the visitor zooms in, once they are big enough to see.
+  - **As fast as possible** — Only the big picture until the visitor zooms in close.
+  - **My own choice** — Appears once you have set something layer by layer.
+- **What changes** — The list under the answers says in words what the chosen answer does to each layer ("appears when zoomed in to 1:18 000", "drawn merged until 1:9 000", "labels from 1:4 500"). Zoomed in, everything is always shown.
+- **Choose layer by layer…** — Opens the table of every published vector layer; **◀ Back** returns to the question.
+  - **Suggest for me** — Slider from "show more" to "faster map" (Show the most, Show more, Balanced, Faster, Fastest). Moving it suggests every row again and replaces what you set by hand. The position is remembered.
+  - **Find a layer…** — Filters the rows by layer name.
+  - **Now** / **After** bars — About how much a visitor loads at once for the heaviest view of the map, now and with the rows as set.
+  - **Layer** / **Why** — The layer and whether it is slow or fine, with the reason ("40 000 areas: too small to see until 1:18 000", "25 000 points: a solid blot until 1:9 000").
+  - **Appears** — *always*, or the scale from which the layer (features and labels) is shown. The suggested scale is marked.
+  - **Drawn when zoomed out** — **Every single feature** (nothing is simplified: each parcel, building or point is loaded and drawn one by one, the heaviest), **Merged together** or **As a picture**, and **until** which scale: with the last two the layer stays visible when zoomed out but is drawn lighter until the visitor zooms in to that scale. This is where a layer is set to be merged until a scale (the same setting as the Map tab's Zoomed out column). Merged together joins the features of one style into one shape (no inner outlines, no click on a single feature there) and suits plain fills of up to 64 styles; As a picture keeps the exact QGIS look with nothing to click. A layer that does not suit merging says why in the tooltip.
+  - **Its labels appear** — *with the layer*, or a scale from which only the labels are shown.
+- **Apply** — Writes the scales into the Scales column and the lighter drawing into the Zoomed out column. Only rows that differ from the layer's settings now are changed; with nothing to change the button is grey. Only the web map changes, not the QGIS project.
 
 **Pitfalls**
 
@@ -126,8 +134,8 @@ With several rows selected, a limit appears only if every row has the same value
 - Bulk changes and group ticks affect only the rows the filter shows. Hiding rows with the filter also deselects them.
 - A theme whose layers are not published shows nothing of them, so ticking a theme as a view publishes its layers. Untick them again afterwards if you do not want them.
 - Web-only scales add to the layer's own QGIS scale range; they cannot show a layer outside its QGIS range.
-- Zoomed-out load is an estimate from a sample of up to 2000 features per layer. It covers only published vector layers with features in the extent. If a "Labels from" zoom is not past the "Features from" zoom, it is dropped (the layer is hidden there anyway). A zoomed-out limit is not applied if it would conflict with an existing zoomed-in limit.
-- Before each export, the plugin checks the zoomed-out load. If some layers are heavy, it lists what would help (features or labels from a zoom, or the layer drawn merged or as images below a zoom) and asks: **Make it faster…** opens the dialog and then exports, **Export as it is** exports unchanged, and Cancel stops. "Don't check this before exports (the Map tab's Zoomed-out load… button still does)" turns the check off for good (QGIS setting). Once you have answered it (or looked at the estimate with **Zoomed-out load…**), it is not checked again until something it reads changes: the extent, the zooms, a published vector layer's data, style or scales, or the web layer settings.
+- The speed when zoomed out is an estimate from a sample of each layer's features. It covers only published vector layers with features in the extent. A labels scale that is not closer in than the layer's own scale is dropped (the layer is hidden there anyway). A zoomed-out limit is not applied if it would conflict with an existing zoomed-in limit.
+- Before each export, the plugin checks the speed when zoomed out. If the map would be slow, it names the layers, shows what a visitor loads at once now and after, and asks: **Make it fast  (recommended)** applies the suggestion and exports, **Let me choose…** opens the dialog and then exports, **Keep everything** exports unchanged, and Cancel stops. Unticking **Check this before every export** turns the check off for good (QGIS setting; the Map tab's button still works). Once you have answered it (or looked at the estimate with **Speed when zoomed out…**), it is not checked again until something it reads changes: the extent, the zooms, a published vector layer's data, style or scales, or the web layer settings.
 - A raster layer of more than 400 000 tiles takes hours to export and makes a very large web map. There is no limit, but before the export a "Very large raster layer" warning names the layer, the setting that makes it large (its *Sharpest detail*, or the Map tab's *Maximum tile zoom* for "Like the map") and what brings it down: each coarser *Sharpest detail* step is about a quarter of the tiles, or a smaller extent. **Export anyway** goes on, Cancel stops. The count is an upper bound (every tile of the area at every zoom): 400 000 is roughly 15 × 15 km at zoom 20 (about 0.1 m detail), 30 × 30 km at zoom 19. A higher *Shown from zoom* barely helps: the sharpest zoom holds three quarters of the tiles.
 - If QGIS cannot write WebP, the tiles are written as PNG (larger) and a warning is shown.
 - To see the zoom while checking scale limits or styles, add `?debug` to the map's address (`…/index.html?debug`, before any `#`): a box above the scale bar shows the map's zoom and the zoom of the vector tiles drawn there ("overzoomed" past the last tile zoom). `?debug=tiles` also draws the tile boundaries. Visitors do not see it unless they add it themselves.
@@ -145,8 +153,8 @@ With several rows selected, a limit appears only if every row has the same value
 - "Nothing to publish: no published raster layer draws anything in the extent." (Q2VT_PUB_EMPTY_ARCHIVE): the extent does not cover the raster data. Check the extent.
 - "Select layers (or groups) in the list first.": you opened Visible scales… with nothing selected. Select rows first.
 - "The zoomed-out limit must be a smaller scale (larger number) than the zoomed-in limit.": the two limits in the scale dialog overlap. Fix one of them.
-- "No published vector layer has features in the extent.": Zoomed-out load found nothing to analyse. Publish vector layers, or check the extent.
-- "Zoomed-out load: cancelled.": you cancelled the estimate. Nothing was changed.
+- "No published vector layer has features in the extent.": Speed when zoomed out found nothing to analyse. Publish vector layers, or check the extent.
+- "Speed when zoomed out: cancelled.": you cancelled the estimate. Nothing was changed.
 
 ## Interaction tab
 

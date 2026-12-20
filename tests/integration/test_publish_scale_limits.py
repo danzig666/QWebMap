@@ -236,7 +236,7 @@ def test_zoomed_out_load_suggests_feature_and_label_zooms(plugin, tmp_path):
         window = ZoomLoadDialog(None, loads, factor, (8, 18))
         assert window.speed.value() == zoom_load.BALANCED
         window.speed.setValue(len(zoom_load.SPEEDS) - 1)
-        assert window.picks[dense.id()]["features"].spin.value() == suggested[-1][0]
+        assert window.picks[dense.id()]["features"].zoom() == suggested[-1][0]
         assert int(QgsSettings().value(SPEED_KEY)) == len(zoom_load.SPEEDS) - 1
     finally:
         QgsSettings().remove(SPEED_KEY)
@@ -249,7 +249,7 @@ def test_zoomed_out_load_dialog_applies_the_checked_limits(plugin, monkeypatch, 
     parcels = _parcels(str(tmp_path / "parcels.gpkg"))
     project.addMapLayer(parcels)
     from q2vt_plugin.src.gui.publish_dialog import PublishDialog  # pylint: disable=import-error
-    from q2vt_plugin.src.gui.zoom_load_dialog import ZoomLoadDialog, _ZoomPick  # pylint: disable=import-error
+    from q2vt_plugin.src.gui.zoom_load_dialog import ZoomLoadDialog, _ScalePick  # pylint: disable=import-error
     from q2vt_plugin.src.publishing import zoom_load  # pylint: disable=import-error
     dialog = PublishDialog(iface=None)
     dialog.profile.view.extent = [EXTENT.xMinimum(), EXTENT.yMinimum(), EXTENT.xMaximum(), EXTENT.yMaximum()]
@@ -268,10 +268,12 @@ def test_zoomed_out_load_dialog_applies_the_checked_limits(plugin, monkeypatch, 
     def accept(window):
         seen["window"] = window
         assert isinstance(window, ZoomLoadDialog)
-        assert "(zoom 11, all layers together)" in window.summary.text()
+        assert "(zoom level 11, all layers together)" in window.summary.text()
         picks = window.picks[parcels.id()]
-        assert isinstance(picks["features"], _ZoomPick) and picks["features"].spin.value() == 13
-        picks["labels"].spin.setValue(16)          # the user moves the labels one zoom further
+        assert isinstance(picks["features"], _ScalePick) and picks["features"].zoom() == 13
+        assert "1:" in picks["features"].currentText() and "suggested" in picks["features"].currentText()
+        picks["labels"].set_zoom(16)          # the user moves the labels one zoom further
+        assert window.preset == "custom" and not window.answer_cards["custom"].isHidden()
         return True
 
     assert dialog.analyse_zoom_load(accept)
@@ -283,10 +285,23 @@ def test_zoomed_out_load_dialog_applies_the_checked_limits(plugin, monkeypatch, 
     assert (config.min_scale, config.labels_min_scale) == (low, labels_low)
     from q2vt_plugin.src.publishing.profile import dumps, load_profile  # pylint: disable=import-error
     assert load_profile(dumps(dialog.collect())).layers[0].labels_min_scale == labels_low
-    # Unchecking a suggestion leaves that limit as it is.
+    # A scale set back to what it is now leaves that limit as it is.
     window = ZoomLoadDialog(None, [load], 1.1e8, (11, 16))
-    window.picks[parcels.id()]["features"].check.setChecked(False)
+    assert window.preset == zoom_load.BALANCED and window.answer_cards["custom"].isHidden()
+    assert window.apply_button.isEnabled()
+    window.picks[parcels.id()]["features"].set_zoom(11)
     assert window.chosen() == {parcels.id(): (None, zoom_load.scale_for_zoom(1.1e8, 15))}
+    # The answers of the first page: nothing, the suggestion, the fastest.
+    window.set_answer("as-is")
+    assert window.chosen() == {} and window.chosen_modes() == {} and not window.apply_button.isEnabled()
+    window.set_answer(zoom_load.BALANCED)
+    assert window.chosen() == {parcels.id(): (zoom_load.scale_for_zoom(1.1e8, 13),
+                                              zoom_load.scale_for_zoom(1.1e8, 15))}
+    assert window.apply_button.isEnabled() and "1:" in window.changes_label.text()
+    now, after = window.load_now_after()
+    assert now == 2_900_000 and 0 < after <= now
+    window.show_layers(True)
+    assert window.pages.currentIndex() == 1
     # The Visible scales dialog shows and returns the labels limit too.
     from q2vt_plugin.src.gui.scale_range import ScaleRangeDialog  # pylint: disable=import-error
     scales = ScaleRangeDialog(None, 25000.0, 0.0, 1, "", None, 4000.0)
@@ -329,7 +344,7 @@ def test_export_points_out_a_slow_zoomed_out_map(plugin, monkeypatch, tmp_path):
         asked = []
 
         def ask(answer, remind):
-            def _ask(slow):
+            def _ask(slow, *_sizes):
                 asked.append([l.name for l in slow])
                 return answer, remind
             return _ask
@@ -347,6 +362,58 @@ def test_export_points_out_a_slow_zoomed_out_map(plugin, monkeypatch, tmp_path):
         dialog.close()
     finally:
         QgsSettings().remove(key)
+
+
+def test_export_makes_a_slow_map_fast_in_one_click(plugin, monkeypatch, tmp_path):
+    """Before an export, a map that will be slow zoomed out is pointed out:
+    "Make it faster…" opens the Zoomed-out load suggestions (applied before
+    the export), Cancel stops the export, and "Don't check this" stops the
+    check for later exports."""
+    for name in ("warning", "information", "critical"):
+        monkeypatch.setattr(QMessageBox, name, lambda *a, **k: None)
+    from qgis.core import QgsSettings
+    project = reset_project()
+    parcels = _parcels(str(tmp_path / "parcels.gpkg"))
+    project.addMapLayer(parcels)
+    from q2vt_plugin.src.gui import zoom_load_dialog  # pylint: disable=import-error
+    from q2vt_plugin.src.gui.publish_dialog import PublishDialog  # pylint: disable=import-error
+    from q2vt_plugin.src.publishing import zoom_load  # pylint: disable=import-error
+    key = PublishDialog.ZOOM_LOAD_CHECK_KEY
+    QgsSettings().remove(key)
+    QgsSettings().remove(zoom_load_dialog.SPEED_KEY)
+    try:
+        dialog = PublishDialog(iface=None)
+        dialog.profile.view.extent = [EXTENT.xMinimum(), EXTENT.yMinimum(), EXTENT.xMaximum(), EXTENT.yMaximum()]
+        item = next(dialog._tree_items())  # pylint: disable=protected-access
+        item.setCheckState(1, Qt.CheckState.Checked)
+        load = zoom_load.LayerLoad(parcels.id(), parcels.name(), "polygon", 50000, 11,
+                                   tile_features={z: 50000 for z in range(11, 17)},
+                                   tile_bytes={z: 2_000_000 for z in range(11, 17)}, suggested_from=13)
+        runs = []
+        monkeypatch.setattr(zoom_load, "analyse", lambda *a: runs.append(1) or ([load], 1.1e8))
+        monkeypatch.setattr(dialog, "_confirm_extent", lambda: True)
+        exported = []
+        monkeypatch.setattr(dialog, "save_settings", lambda: exported.append(1) and False)
+        sizes = []
+        monkeypatch.setattr(dialog, "_ask_zoom_load", lambda slow, *size: sizes.append(size) or ("fast", True))
+        dialog.export_locally()
+        assert exported and sizes[0][0] >= sizes[0][1] > 0  # (what is loaded now, and after)
+        assert dialog._item_scales(item)[0] == zoom_load.scale_for_zoom(1.1e8, 13)  # pylint: disable=protected-access
+        before = len(runs)
+        dialog.export_locally()  # answered: not asked again
+        assert len(runs) == before and len(sizes) == 1
+        dialog.close()
+    finally:
+        QgsSettings().remove(key)
+
+
+def test_the_question_before_an_export(plugin):
+    from q2vt_plugin.src.gui.zoom_load_dialog import SlowMapQuestion  # pylint: disable=import-error
+    question = SlowMapQuestion(None, ["Parcels", "Trees"], 4_300_000, 387_000)
+    assert question.answer == "cancel" and question.remind
+    assert question.bars.texts()[0].startswith("4.") and "lighter" in question.bars.texts()[1]
+    question._answer("fast")  # pylint: disable=protected-access
+    assert question.answer == "fast"
 
 
 def test_an_answered_zoomed_out_check_is_not_run_again_until_something_changes(plugin, monkeypatch, tmp_path):
@@ -379,7 +446,7 @@ def test_an_answered_zoomed_out_check_is_not_run_again_until_something_changes(p
         monkeypatch.setattr(zoom_load, "analyse", lambda *a: runs.append(1) or ([load], 1.1e8))
         monkeypatch.setattr(dialog, "_confirm_extent", lambda: True)
         monkeypatch.setattr(dialog, "save_settings", lambda: False)
-        monkeypatch.setattr(dialog, "_ask_zoom_load", lambda slow: (asked.append(1) or answers.pop(0), True))
+        monkeypatch.setattr(dialog, "_ask_zoom_load", lambda slow, *_sizes: (asked.append(1) or answers.pop(0), True))
         check = dialog._check_zoom_load_before_export  # pylint: disable=protected-access
         assert not check() and (len(runs), len(asked)) == (1, 1)  # cancelled
         assert check() and (len(runs), len(asked)) == (1, 2)      # asked again, not estimated again
@@ -460,10 +527,11 @@ def test_zoomed_out_load_dialog_applies_the_drawing_mode(plugin, monkeypatch, tm
 
     def accept(window):
         pick = window.picks[parcels.id()]["mode"]
-        assert isinstance(pick, _ModePick) and pick.check.isChecked()
-        assert (pick.mode.currentData(), pick.spin.value()) == ("merged", 12)
-        assert "With the checked limits" in window.summary.text()
-        pick.spin.setValue(13)
+        assert isinstance(pick, _ModePick) and not pick.until.isHidden()
+        assert pick.value() == ("merged", 12) and "until 1:" in pick.until.currentText()
+        assert "As set here" in window.summary.text()
+        assert "merged until 1:" in window.changes_label.text()
+        pick.set_below(13)
         return True
 
     assert dialog.analyse_zoom_load(accept)
@@ -471,16 +539,16 @@ def test_zoomed_out_load_dialog_applies_the_drawing_mode(plugin, monkeypatch, tm
     config = dialog.collect().layer(parcels.id())
     assert (config.zoomed_out, config.zoomed_out_below) == ("merged", 13)
     assert dialog._item_scales(item)[0] == 0.0  # no limit: still visible  # pylint: disable=protected-access
-    # Unticked: nothing changes; a mode set back to every feature is removed.
+    # Left as it is: nothing changes; a mode set back to every feature is removed.
     window = ZoomLoadDialog(None, [load], 1.1e8, (10, 18))
-    window.picks[parcels.id()]["mode"].check.setChecked(False)
-    assert window.chosen_modes() == {}
+    assert window.chosen_modes() == {parcels.id(): ("merged", 12)}
+    window.set_answer("as-is")
+    assert window.chosen_modes() == {} and window.picks[parcels.id()]["mode"].until.isHidden()
     done = _heavy_load(parcels.id(), zoomed_out="merged", zoomed_out_below=12)
     zoom_load.resuggest([done], 18, zoom_load.BALANCED)
     window = ZoomLoadDialog(None, [done], 1.1e8, (10, 18))
     pick = window.picks[parcels.id()]["mode"]
-    assert not pick.check.isChecked() and (pick.mode.currentData(), pick.spin.value()) == ("merged", 12)
-    assert "merged" in window.table.item(0, 2).text()
+    assert pick.value() == ("merged", 12) and window.chosen_modes() == {}
     pick.mode.setCurrentIndex(0)
     assert window.chosen_modes() == {parcels.id(): ("full", None)}
     # The analysis reads the mode set in the layer list.
