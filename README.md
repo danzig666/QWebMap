@@ -685,7 +685,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.65.1**. Newest first:
+This README describes QWebMap **4.65.2**. Newest first:
+
+**4.65.2** — the layer-by-layer page of *Speed when zoomed out…* opens centred on the screen.
 
 **4.65.1** — layer by layer: one choice per layer, *When zoomed out, it is* Shown in full / Hidden / Merged together / As a picture, until a scale.
 

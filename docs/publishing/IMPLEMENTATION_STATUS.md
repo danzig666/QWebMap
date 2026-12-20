@@ -2598,3 +2598,8 @@ Reimplemented, no code copied.
   closer "then until" scale; `value()` is (appears from zoom, (mode, below)). `normal_mode` treats a
   lighter drawing that ends where the layer only appears as every feature, so leaving such a layer
   alone changes nothing. `picks[layer]` holds "out" and "labels".
+
+## 4.65.2 — centred pages
+
+* `ZoomLoadDialog._centre` after every resize in `show_layers`: over the Publish window, the wide
+  layer page (or a window that would hang off) in the middle of the screen (`_screen_area`).
