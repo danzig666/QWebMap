@@ -587,7 +587,7 @@ Off by default (turn them on on *Interaction → Viewer*):
 </p>
 
 <p align="center">
-<img width="900" alt="The layer by layer page: a Suggest for me slider from show more to faster map, bars for what is loaded now (4.3 MB) and after (398 KB), and a table with, for each layer, why it is slow or fine (40 000 areas: too small to see until 1:18 000), the scale it appears from, how it is drawn when zoomed out (Buildings: Merged together until 1:9 000; the others: Every single feature) and the scale its labels appear from" src="docs/images/zoomed-out-layers.png" />
+<img width="900" alt="The layer by layer page: a Suggest for me slider from show more to faster map, bars for what is loaded now (4.3 MB) and after (398 KB), and a table with, for each layer, why it is slow or fine (40 000 areas: too small to see until 1:18 000), the scale it appears from, how it is drawn (Buildings: Merged together until 1:9 000; the others: Every single feature) and the scale its labels appear from" src="docs/images/zoomed-out-layers.png" />
 <br><sub><i>Choose layer by layer…</i>: every layer, with scales as QGIS writes them.</sub>
 </p>
 
@@ -684,7 +684,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.65.0**. Newest first:
+This README describes QWebMap **4.65.1**. Newest first:
+
+**4.65.1** — layer by layer: the column is *How it is drawn* (it applies where the layer is shown).
 
 **4.65.0** — the zoomed-out window in plain words: one question (*What should visitors see when zoomed out?*) with what each answer loads; *Choose layer by layer…* with scales instead of zooms and tick boxes; *Make it fast* in one click before an export.
 

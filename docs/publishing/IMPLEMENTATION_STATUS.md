@@ -2590,3 +2590,8 @@ Reimplemented, no code copied.
 * Tests: tests/integration/test_publish_scale_limits.py (answers, merged until a scale,
   `test_export_makes_a_slow_map_fast_in_one_click`, `test_the_question_before_an_export`),
   tests/integration/test_publish_dialog_layers.py.
+
+## 4.65.1 — "How it is drawn"
+
+* `zoom_load_dialog`: the mode column's title and tooltips say that the mode applies where the
+  layer is shown (its Appears scale and closer).

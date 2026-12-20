@@ -103,8 +103,8 @@ class _ModePick(QWidget):
         layout.setContentsMargins(4, 0, 4, 0)
         self.mode = QComboBox()
         names = {"full": tr("Every single feature"), "merged": tr("Merged together"), "image": tr("As a picture")}
-        tips = {"full": tr("Nothing is simplified: every feature is loaded and drawn one by one at every scale "
-                           "the layer is shown at (the heaviest)"),
+        tips = {"full": tr("Nothing is simplified: wherever the layer is shown (see Appears), every feature "
+                           "is loaded and drawn one by one (the heaviest)"),
                 "merged": tr("The features of one style are joined into one shape while zoomed out: far "
                              "less to load, the same look for plain fills. No inner outlines and no "
                              "click on a single feature there"),
@@ -375,13 +375,14 @@ class ZoomLoadDialog(QDialog):
         layout.addWidget(self.bars)
         self.table = QTableWidget(len(self.loads), COLUMNS)
         self.table.setHorizontalHeaderLabels([tr("Layer"), tr("Why"), tr("Appears"),
-                                              tr("Drawn when zoomed out"), tr("Its labels appear")])
+                                              tr("How it is drawn"), tr("Its labels appear")])
         self.table.horizontalHeaderItem(COL_WHY).setToolTip(tr(
             "Slow: zoomed out, the layer puts more on the screen at once than is worth loading and drawing"))
         self.table.horizontalHeaderItem(COL_FROM).setToolTip(tr(
             "Hidden while the map shows more than this scale; shown once the visitor zooms in to it or closer"))
         self.table.horizontalHeaderItem(COL_MODE).setToolTip(tr(
-            "Keeps a heavy layer visible when zoomed out, drawn lighter until a scale: merged (the "
+            "How the layer is drawn at the scales it is shown at (see Appears). Every single feature, or, to "
+            "keep a heavy layer visible when zoomed out, drawn lighter until a scale: merged (the "
             "features of one style joined) or as a picture drawn by QGIS. Zoomed in to that scale and "
             "closer, every feature is drawn"))
         self.table.horizontalHeaderItem(COL_LABELS).setToolTip(tr(
