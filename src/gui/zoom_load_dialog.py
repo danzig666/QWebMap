@@ -118,12 +118,19 @@ class _OutPick(QWidget):
         layout.setContentsMargins(4, 0, 4, 0)
         layout.setSpacing(4)
         self.choice = QComboBox()
-        merged = tr("The features of one style are joined into one shape: far less to load, the same look "
-                    "for plain fills. No inner outlines and no click on a single feature there")
+        merged = tr("Keeps the layer visible, lighter: the features of one style are joined into one "
+                    "shape. Best when the overall shape is worth seeing zoomed out (building blocks, "
+                    "land-use patches) and the fills are plain. Far less to load; no inner outlines and "
+                    "no click on a single feature there")
         if merge_note:
             merged = tr("A picture suits it better than merging: {}").format(merge_note)
-        image = tr("QGIS draws the layer as a picture: exactly the QGIS look, nothing to click there")
-        hidden = tr("Not shown, and nothing of it is loaded")
+        image = tr("Keeps the layer visible, lighter: QGIS draws it as a picture, exactly the QGIS look. "
+                   "Best when the overall shape is worth seeing zoomed out but the style is too rich "
+                   "to merge. Not free: picture tiles are added to the export for each zoom level, "
+                   "nothing can be clicked there, and it looks soft between zoom levels")
+        hidden = tr("Not shown, and nothing of it is loaded or exported for those scales. Best when "
+                    "there is nothing to see anyway: thousands of features that are specks or a solid "
+                    "blot zoomed out. The map is cleaner and the layers that do read stay legible")
         two = self.high - self.low >= 2  # (two steps need two scales)
         for key, name, tip in (
                 (("show", "full"), tr("Shown in full"),
@@ -464,7 +471,11 @@ class ZoomLoadDialog(QDialog):
         self.table.horizontalHeaderItem(COL_OUT).setToolTip(tr(
             "What the layer is while the visitor sees a large area: shown in full, hidden, or kept "
             "visible but drawn lighter (merged, or as a picture drawn by QGIS), until the visitor zooms "
-            "in to the scale. Zoomed in closer than that, every feature is drawn"))
+            "in to the scale. Zoomed in closer than that, every feature is drawn.\n\n"
+            "Hidden: when the features are specks at that scale, so the visitor loses nothing.\n"
+            "Merged together / As a picture: when the layer is heavy but its overall shape is worth "
+            "seeing zoomed out. A picture is light for the visitor but not free: it adds image tiles to "
+            "the export, cannot be clicked, and looks soft between zoom levels"))
         self.table.horizontalHeaderItem(COL_LABELS).setToolTip(tr(
             "Only the labels are hidden while the map shows more than this scale; the layer itself is "
             "still drawn there"))
