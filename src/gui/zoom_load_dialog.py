@@ -337,10 +337,6 @@ class ZoomLoadDialog(QDialog):
         self._changed(by_hand=False)
         self.speed.valueChanged.connect(self._speed_changed)
         self.show_layers(False)
-        owner = self.parentWidget()
-        if owner is not None:  # centred over the Publish window
-            centre = owner.frameGeometry().center()
-            self.move(centre.x() - self.width() // 2, centre.y() - self.height() // 2)
 
     # ------------------------------------------------------------------ the first page: one question
     def _question_page(self) -> QWidget:
@@ -498,11 +494,39 @@ class ZoomLoadDialog(QDialog):
         if on:
             header = self.table.horizontalHeader()
             width = max(width, sum(header.sectionSize(c) for c in range(COLUMNS)) + 60)
-        screen = QGuiApplication.primaryScreen()
-        if screen is not None:
-            area = screen.availableGeometry()
+        area = self._screen_area()
+        if area is not None:
             width, height = min(width, area.width() - 40), min(height, area.height() - 60)
         self.resize(width, max(height, self.minimumSizeHint().height()))
+        self._centre()
+
+    def _screen_area(self):
+        """The usable area of the screen the window (or the Publish window) is on."""
+        owner = self.parentWidget()
+        screen = None
+        if owner is not None:
+            screen = QGuiApplication.screenAt(owner.frameGeometry().center())
+        screen = screen or QGuiApplication.primaryScreen()
+        return screen.availableGeometry() if screen is not None else None
+
+    def _centre(self) -> None:
+        """Centred over the Publish window; the wide layer table, or a window
+        that would hang off the screen, in the middle of the screen. Called
+        after every change of size, so a page never opens off-centre."""
+        area, owner = self._screen_area(), self.parentWidget()
+        frame = self.frameGeometry()
+        width, height = max(frame.width(), self.width()), max(frame.height(), self.height())
+        centre = owner.frameGeometry().center() if owner is not None else (area.center() if area is not None else None)
+        if centre is None:
+            return
+        left, top = centre.x() - width // 2, centre.y() - height // 2
+        if area is not None:
+            if self.pages.currentIndex() == 1 or left < area.left() or left + width > area.right():
+                left = area.left() + (area.width() - width) // 2
+            if top < area.top() or top + height > area.bottom():
+                top = area.top() + (area.height() - height) // 2
+            left, top = max(area.left(), left), max(area.top(), top)
+        self.move(left, top)
 
     # ------------------------------------------------------------------ rows
     def _why(self, load):
