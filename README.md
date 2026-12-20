@@ -582,21 +582,22 @@ Off by default (turn them on on *Interaction → Viewer*):
 ### Tools for big maps
 
 <p align="center">
-<img width="700" alt="The Speed of the web map when zoomed out window. A yellow box: Zoomed out, this map would be slow; 4 of your 6 layers have so many small things that a visitor who sees the whole area must load about 4.3 MB at once. The question What should visitors see when zoomed out? with the answers Leave it as it is (4.3 MB loaded at once), Balanced (recommended), selected (387 KB) and As fast as possible (101 KB). Under it, What changes with Balanced: Parcels appears when zoomed in to 1:18 000, labels from 1:1 100; House numbers, Trees and Buildings appear when zoomed in to 1:9 000; Zoning and Streets: no change. A link Choose layer by layer and the buttons Apply and Cancel" src="docs/images/zoomed-out-load.png" />
+<img width="700" alt="The Speed of the web map when zoomed out window. A yellow box: Zoomed out, this map would be slow; 4 of your 6 layers have so many small things that a visitor who sees the whole area must load about 4.3 MB at once. The question What should visitors see when zoomed out? with the answers Leave it as it is (4.3 MB loaded at once), Balanced (recommended), selected (387 KB) and As fast as possible (101 KB). Under it, What changes with Balanced: Parcels hidden until zoomed in to 1:18 000, labels from 1:1 100; House numbers, Trees and Buildings hidden until zoomed in to 1:9 000; Zoning and Streets: no change. A link Choose layer by layer and the buttons Apply and Cancel" src="docs/images/zoomed-out-load.png" />
 <br><sub><i>Speed when zoomed out…</i>: one question, and what each answer loads.</sub>
 </p>
 
 <p align="center">
-<img width="900" alt="The layer by layer page: a Suggest for me slider from show more to faster map, bars for what is loaded now (4.3 MB) and after (398 KB), and a table with, for each layer, why it is slow or fine (40 000 areas: too small to see until 1:18 000), the scale it appears from, how it is drawn (Buildings: Merged together until 1:9 000; the others: Every single feature) and the scale its labels appear from" src="docs/images/zoomed-out-layers.png" />
-<br><sub><i>Choose layer by layer…</i>: every layer, with scales as QGIS writes them.</sub>
+<img width="900" alt="The layer by layer page: a Suggest for me slider from show more to faster map, bars for what is loaded now (4.3 MB) and after, and a table with, for each layer, why it is slow or fine (40 000 areas: too small to see until 1:18 000), what it is when zoomed out (Parcels: Hidden until 1:18 000; Trees: Hidden, then as a picture: hidden until 1:36 000, a picture until 1:9 000, then in full; Buildings: Merged together until 1:18 000; Zoning: Shown in full) and the scale its labels appear from" src="docs/images/zoomed-out-layers.png" />
+<br><sub><i>Choose layer by layer…</i>: one choice per layer, with scales as QGIS writes them.</sub>
 </p>
 
 - **Speed when zoomed out** (*Map* tab → *Speed when zoomed out…*, and before each export):
   estimates which layers make the web map slow when the whole area is on screen and asks one
   question, *What should visitors see when zoomed out?* (leave it as it is, balanced, as fast as
   possible), with what a visitor loads at once for each answer and a plain list of what changes.
-  *Choose layer by layer…* shows every layer: why it is slow, the scale it appears from, whether it
-  is drawn lighter (*Merged together* or *As a picture*) until a scale, and the scale its labels appear
+  *Choose layer by layer…* shows every layer: why it is slow, what it is when zoomed out (one
+  choice: *Shown in full*, *Hidden*, *Merged together* or *As a picture*, **until** a scale;
+  closer in, every feature is drawn), and the scale its labels appear
   from; a slider suggests them again, from "show more" to "faster map". *Apply* puts them into the
   *Scales* and *Zoomed out* columns. It runs again only when something it reads changed. Only the
   web map changes, not the QGIS project; zoomed in, everything is shown either way. Before an export, a map that
@@ -686,7 +687,7 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 This README describes QWebMap **4.65.1**. Newest first:
 
-**4.65.1** — layer by layer: the column is *How it is drawn* (it applies where the layer is shown).
+**4.65.1** — layer by layer: one choice per layer, *When zoomed out, it is* Shown in full / Hidden / Merged together / As a picture, until a scale.
 
 **4.65.0** — the zoomed-out window in plain words: one question (*What should visitors see when zoomed out?*) with what each answer loads; *Choose layer by layer…* with scales instead of zooms and tick boxes; *Make it fast* in one click before an export.
 

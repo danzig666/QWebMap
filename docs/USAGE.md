@@ -111,14 +111,18 @@ The window opens with one question; the details are one click away. Scales are w
   - **Balanced  (recommended)** — Small things appear as the visitor zooms in, once they are big enough to see.
   - **As fast as possible** — Only the big picture until the visitor zooms in close.
   - **My own choice** — Appears once you have set something layer by layer.
-- **What changes** — The list under the answers says in words what the chosen answer does to each layer ("appears when zoomed in to 1:18 000", "drawn merged until 1:9 000", "labels from 1:4 500"). Zoomed in, everything is always shown.
+- **What changes** — The list under the answers says in words what the chosen answer does to each layer ("hidden until zoomed in to 1:18 000", "drawn merged until 1:9 000", "labels from 1:4 500"). Zoomed in, everything is always shown.
 - **Choose layer by layer…** — Opens the table of every published vector layer; **◀ Back** returns to the question.
   - **Suggest for me** — Slider from "show more" to "faster map" (Show the most, Show more, Balanced, Faster, Fastest). Moving it suggests every row again and replaces what you set by hand. The position is remembered.
   - **Find a layer…** — Filters the rows by layer name.
   - **Now** / **After** bars — About how much a visitor loads at once for the heaviest view of the map, now and with the rows as set.
   - **Layer** / **Why** — The layer and whether it is slow or fine, with the reason ("40 000 areas: too small to see until 1:18 000", "25 000 points: a solid blot until 1:9 000").
-  - **Appears** — *always*, or the scale from which the layer (features and labels) is shown. The suggested scale is marked.
-  - **How it is drawn** — How the layer is drawn at the scales it is shown at (so from its **Appears** scale on, if it has one). **Every single feature** (nothing is simplified: each parcel, building or point is loaded and drawn one by one, the heaviest), **Merged together** or **As a picture**, and **until** which scale: with the last two the layer stays visible when zoomed out but is drawn lighter until the visitor zooms in to that scale. This is where a layer is set to be merged until a scale (the same setting as the Map tab's Zoomed out column). Merged together joins the features of one style into one shape (no inner outlines, no click on a single feature there) and suits plain fills of up to 64 styles; As a picture keeps the exact QGIS look with nothing to click. A layer that does not suit merging says why in the tooltip.
+  - **When zoomed out, it is** — One choice per layer, and the scale **until** which it holds; zoomed in closer than that, every feature is drawn:
+    - *Shown in full* — nothing is simplified: every feature is loaded and drawn at every scale (the heaviest).
+    - *Hidden* **until 1:X** — the layer (features and labels) is not shown, and nothing of it is loaded, until the visitor zooms in to that scale.
+    - *Merged together* **until 1:X** — the layer stays visible, with the features of one style joined into one shape (no inner outlines, no click on a single feature there). Suits plain fills of up to 64 styles; a layer that does not suit merging says why in the tooltip. This is where a layer is set to be merged until a scale (the same setting as the Map tab's Zoomed out column).
+    - *As a picture* **until 1:X** — the layer stays visible, drawn by QGIS as a picture: the exact QGIS look, nothing to click there.
+    - *Hidden, then merged together* / *Hidden, then as a picture* — two steps, each with its own scale box: **hidden until** the first scale, then **merged until** (or **a picture until**) the second, closer scale. The row ends with "then in full".
   - **Its labels appear** — *with the layer*, or a scale from which only the labels are shown.
 - **Apply** — Writes the scales into the Scales column and the lighter drawing into the Zoomed out column. Only rows that differ from the layer's settings now are changed; with nothing to change the button is grey. Only the web map changes, not the QGIS project.
 

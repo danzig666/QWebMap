@@ -15,4 +15,5 @@ Ez a **magyar HÉSZ változat** (`hu-hesz` ág): a generikus 4.65.1 minden funkc
 településrendezési terv előbeállítása. Leírás: `docs/hu/HESZ.md`.
 
 ### Változott
-- **Speed when zoomed out… → Choose layer by layer…**: a *Drawn when zoomed out* oszlop neve mostantól **How it is drawn**. Azt mondja meg, hogyan rajzolódik a réteg azokon a méretarányokon, ahol látszik, így az *Every single feature* már nem érthető úgy, mintha egy *Appears* méretaránnyal korlátozott réteg azon túl kizoomolva is rajzolódna.
+- **Speed when zoomed out… → Choose layer by layer…**: rétegenként kettő helyett egyetlen kérdés: **When zoomed out, it is** *Shown in full* (teljes egészében látszik), *Hidden* (rejtett), *Merged together* (összevonva) vagy *As a picture* (képként), **until** egy méretarányig (például "Hidden until 1:18 000", "Merged together until 1:9 000"). Ennél közelebb zoomolva minden elem kirajzolódik. A kétlépcsős *Hidden, then merged together / as a picture* mindkét méretaránynál kiírja, mire vonatkozik ("hidden until 1:36 000", "a picture until 1:9 000"), és minden ilyen sor "then in full"-lal zárul. A külön *Appears* és *Drawn when zoomed out* oszlop, amelyek ellentmondhattak egymásnak, megszűnt.
+- Az első oldal változáslistája így ír: "hidden until zoomed in to 1:18 000".

@@ -389,16 +389,16 @@ def test_zoomed_out_load_zooms_can_be_edited_for_every_layer(many_layers):
     light.labels, light.label_share, light.labels_from = True, 1.0, 11
     limited = LayerLoad(lakes.id(), "Lakes", "polygon", 10, 13)  # limited now: shown from z13
     window = ZoomLoadDialog(None, [light, limited], 1.1e8, (11, 16))
-    features, labels = window.picks[rivers.id()]["features"], window.picks[rivers.id()]["labels"]
-    assert features.zoom() == 11 and features.currentText() == "always"
+    features, labels = window.picks[rivers.id()]["out"], window.picks[rivers.id()]["labels"]
+    assert features.value() == (11, ("full", None)) and features.choice.currentText() == "Shown in full"
     assert window.chosen() == {} and not window.apply_button.isEnabled()  # nothing set, nothing changes
-    features.set_zoom(14)
+    features.set_value(14, ("full", None))
+    assert features.choice.currentText() == "Hidden"
     labels.set_zoom(15)
     assert window.preset == "custom" and window.apply_button.isEnabled()
-    lakes_pick = window.picks[lakes.id()]["features"]
-    assert lakes_pick.zoom() == 13
-    lakes_pick.set_zoom(11)  # the lowest zoom: the limit goes
-    assert lakes_pick.currentText() == "always"
+    lakes_pick = window.picks[lakes.id()]["out"]
+    assert lakes_pick.value()[0] == 13 and lakes_pick.choice.currentText() == "Hidden"
+    lakes_pick.choice.setCurrentIndex(lakes_pick.choice.findText("Shown in full"))  # the limit goes
     chosen = window.chosen()
     assert chosen[rivers.id()] == (zoom_load.scale_for_zoom(1.1e8, 14), zoom_load.scale_for_zoom(1.1e8, 15))
     assert chosen[lakes.id()] == (0.0, None)
