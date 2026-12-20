@@ -587,7 +587,7 @@ Off by default (turn them on on *Interaction → Viewer*):
 </p>
 
 <p align="center">
-<img width="900" alt="The layer by layer page: a Suggest for me slider from show more to faster map, bars for what is loaded now (4.3 MB) and after (398 KB), and a table with, for each layer, why it is slow or fine (40 000 areas: too small to see until 1:18 000), the scale it appears from, whether it is drawn lighter when zoomed out (Buildings: Merged until 1:9 000) and the scale its labels appear from" src="docs/images/zoomed-out-layers.png" />
+<img width="900" alt="The layer by layer page: a Suggest for me slider from show more to faster map, bars for what is loaded now (4.3 MB) and after (398 KB), and a table with, for each layer, why it is slow or fine (40 000 areas: too small to see until 1:18 000), the scale it appears from, how it is drawn when zoomed out (Buildings: Merged together until 1:9 000; the others: Every single feature) and the scale its labels appear from" src="docs/images/zoomed-out-layers.png" />
 <br><sub><i>Choose layer by layer…</i>: every layer, with scales as QGIS writes them.</sub>
 </p>
 
@@ -596,7 +596,7 @@ Off by default (turn them on on *Interaction → Viewer*):
   question, *What should visitors see when zoomed out?* (leave it as it is, balanced, as fast as
   possible), with what a visitor loads at once for each answer and a plain list of what changes.
   *Choose layer by layer…* shows every layer: why it is slow, the scale it appears from, whether it
-  is drawn lighter (*Merged* or *As a picture*) until a scale, and the scale its labels appear
+  is drawn lighter (*Merged together* or *As a picture*) until a scale, and the scale its labels appear
   from; a slider suggests them again, from "show more" to "faster map". *Apply* puts them into the
   *Scales* and *Zoomed out* columns. It runs again only when something it reads changed. Only the
   web map changes, not the QGIS project; zoomed in, everything is shown either way. Before an export, a map that

@@ -102,8 +102,9 @@ class _ModePick(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
         self.mode = QComboBox()
-        names = {"full": tr("No: every feature"), "merged": tr("Merged"), "image": tr("As a picture")}
-        tips = {"full": tr("Every feature is drawn at every scale the layer is shown at"),
+        names = {"full": tr("Every single feature"), "merged": tr("Merged together"), "image": tr("As a picture")}
+        tips = {"full": tr("Nothing is simplified: every feature is loaded and drawn one by one at every scale "
+                           "the layer is shown at (the heaviest)"),
                 "merged": tr("The features of one style are joined into one shape while zoomed out: far "
                              "less to load, the same look for plain fills. No inner outlines and no "
                              "click on a single feature there"),
@@ -374,7 +375,7 @@ class ZoomLoadDialog(QDialog):
         layout.addWidget(self.bars)
         self.table = QTableWidget(len(self.loads), COLUMNS)
         self.table.setHorizontalHeaderLabels([tr("Layer"), tr("Why"), tr("Appears"),
-                                              tr("Lighter when zoomed out"), tr("Its labels appear")])
+                                              tr("Drawn when zoomed out"), tr("Its labels appear")])
         self.table.horizontalHeaderItem(COL_WHY).setToolTip(tr(
             "Slow: zoomed out, the layer puts more on the screen at once than is worth loading and drawing"))
         self.table.horizontalHeaderItem(COL_FROM).setToolTip(tr(
