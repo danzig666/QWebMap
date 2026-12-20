@@ -3,7 +3,7 @@ zoom_load.py
 
 How heavy the published layers are when the web map is zoomed out, and
 from which zoom their features, and separately their labels, are worth
-drawing (Publish window, Map tab: *Zoomed-out load…*).
+drawing (Publish window, Map tab: *Speed when zoomed out…*).
 
 A layer drawn at every scale is in the tiles of every zoom; zoomed out, one
 tile holds all of it (a city's parcels: several MB the browser must load and

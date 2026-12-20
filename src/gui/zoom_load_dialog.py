@@ -1,26 +1,42 @@
 """
-Zoomed-out load of the published layers (Publish window, Map tab:
-*Zoomed-out load…*): which layers make the web map slow when zoomed out,
-about how much, and from which zoom their features, or only their labels,
-are worth drawing. The checked suggestions become the layers' web-only
-visible scales (the Scales column) with one click. A slider sets how eager
-the suggestions are, from "very slow" (show as much as possible zoomed out)
-to "very fast" (hide small features and crowded labels early).
+Speed of the web map when zoomed out (Publish window, Map tab: *Speed when
+zoomed out…*, and before an export): which layers make the web map slow
+when the whole area is on screen, and from which map scale their features,
+or only their labels, are worth drawing.
+
+In plain words, for people who do not think in tiles and zoom levels:
+
+* the first page asks one question, *What should visitors see when zoomed
+  out?* (leave it as it is, balanced, as fast as possible), shows how much a
+  visitor loads at once now and after, and lists what the answer changes;
+* *Choose layer by layer…* shows every layer: why it is slow or fine, from
+  which scale it appears, whether it is drawn lighter (merged or as a
+  picture) until a scale, and from which scale its labels appear. A slider
+  suggests them again, from "show more" to "faster map".
+
+Scales are shown as QGIS shows them (1:18 000); the zoom levels behind them
+are in the tooltips. What differs from the layers' settings now is applied
+with one click (``chosen``, ``chosen_modes``).
 """
 
-from qgis.PyQt.QtCore import QCoreApplication, Qt
-from qgis.PyQt.QtGui import QGuiApplication
+import copy
+
+from qgis.PyQt.QtCore import QCoreApplication, QRectF, Qt
+from qgis.PyQt.QtGui import QColor, QGuiApplication, QPainter
 from qgis.core import QgsSettings
-from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                                 QHBoxLayout, QHeaderView, QLabel, QLineEdit, QSlider, QSpinBox,
+from qgis.PyQt.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog,
+                                 QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                                 QPushButton, QRadioButton, QScrollArea, QSlider, QStackedWidget,
                                  QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..publishing import zoom_load
 from .layer_search import matches
 from .scale_range import scale_text
 
-COL_LAYER, COL_COUNT, COL_NOW, COL_FROM, COL_MODE, COL_LABELS_NOW, COL_LABELS_FROM = range(7)
-COLUMNS = 7
+COL_LAYER, COL_WHY, COL_FROM, COL_MODE, COL_LABELS = range(5)
+COLUMNS = 5
+RED, GREEN, GREY = "#c0392b", "#1e8449", "#666666"
+FAST = len(zoom_load.SPEEDS) - 1
 
 
 def tr(text: str) -> str:
@@ -44,107 +60,151 @@ def count_text(value: float) -> str:
     return f"{int(round(value)):,}".replace(",", " ")
 
 
-class _ZoomPick(QWidget):
-    """A checkbox and an editable zoom: "☑ z14 (1:34 000)". Changing the
-    zoom ticks the box; the lowest zoom means no limit (shown from the
-    web map's first zoom)."""
+def kind_text(kind: str, count: float) -> str:
+    """"40 000 areas", "1 line"."""
+    one = {"polygon": tr("area"), "line": tr("line"), "point": tr("point")}.get(kind, tr("feature"))
+    many = {"polygon": tr("areas"), "line": tr("lines"), "point": tr("points")}.get(kind, tr("features"))
+    return f"{count_text(count)} {one if int(round(count)) == 1 else many}"
 
-    def __init__(self, zoom: int, low: int, high: int, factor: float, checked: bool, on_change):
+
+class _ScalePick(QComboBox):
+    """A zoom chosen as its map scale: "1:18 000". The lowest zoom is the
+    ``first`` text ("Always", "With the layer"): no limit."""
+
+    def __init__(self, zoom: int, low: int, high: int, factor: float, first: str, suggested=None):
         super().__init__()
-        self.factor = factor
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 0, 4, 0)
-        self.check = QCheckBox()
-        self.check.setChecked(checked)
-        self.check.setToolTip(tr("Ticked: this zoom is applied (Scales column) with the button below. "
-                                 "Ticked by itself where a change is suggested; unticked, the zoom "
-                                 "shown is the current one and stays"))
-        self.spin = QSpinBox()
-        self.spin.setRange(low, high)
-        self.spin.setPrefix("z")
-        self.spin.setValue(zoom)
-        self.spin.setToolTip(tr("From which zoom it is drawn; the lowest zoom: no limit"))
-        self.spin.valueChanged.connect(self._show_scale)
-        self.spin.valueChanged.connect(lambda *_: self.check.setChecked(True))
-        self.check.toggled.connect(lambda *_: on_change())
-        self.spin.valueChanged.connect(lambda *_: on_change())
-        layout.addWidget(self.check)
-        layout.addWidget(self.spin)
-        self._show_scale()
+        self.factor, self.low = factor, low
+        self.addItem(first, low)
+        for value in range(low + 1, high + 1):
+            text = tr("from {}").format(scale_text(zoom_load.scale_for_zoom(factor, value)))
+            if suggested is not None and value == suggested:
+                text += "  " + tr("(suggested)")
+            self.addItem(text, value)
+            self.setItemData(self.count() - 1, tr("Zoom level {}").format(value), Qt.ItemDataRole.ToolTipRole)
+        self.set_zoom(zoom)
 
-    def _show_scale(self, *_):
-        if self.spin.value() <= self.spin.minimum():
-            self.spin.setSuffix("  " + tr("(no limit)"))
-        else:
-            self.spin.setSuffix(f"  ({scale_text(self.scale())})")
+    def zoom(self) -> int:
+        return int(self.currentData())
+
+    def set_zoom(self, zoom: int) -> None:
+        self.setCurrentIndex(max(0, self.findData(max(self.low, int(zoom)))))
 
     def scale(self) -> float:
-        """The minimum scale of the zoom; 0 at the lowest zoom (no limit)."""
-        if self.spin.value() <= self.spin.minimum():
-            return 0.0
-        return zoom_load.scale_for_zoom(self.factor, self.spin.value())
-
-    def chosen(self):
-        return self.spin.value() if self.check.isChecked() else None
+        """The scale the layer is hidden beyond; 0 at the lowest zoom (no limit)."""
+        return 0.0 if self.zoom() <= self.low else zoom_load.scale_for_zoom(self.factor, self.zoom())
 
 
 class _ModePick(QWidget):
-    """How a layer is drawn zoomed out: "☑ [Merged ▾] below z15". Ticked
-    by itself where the mode is suggested; changing it ticks it."""
+    """How a layer is drawn zoomed out: "[Merged ▾] until [1:9 000 ▾]"."""
 
-    def __init__(self, modes, mode: str, below: int, low: int, high: int, checked: bool, on_change):
+    def __init__(self, modes, mode: str, below: int, low: int, high: int, factor: float, on_change):
         super().__init__()
-        from .zoomed_out_dialog import mode_labels  # pylint: disable=import-outside-toplevel
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
-        self.check = QCheckBox()
-        self.check.setChecked(checked)
-        self.check.setToolTip(tr("Ticked: applied to the Zoomed out column with the button below"))
         self.mode = QComboBox()
-        short = {"full": tr("Every feature"), "merged": tr("Merged"), "image": tr("Image")}
+        names = {"full": tr("No: every feature"), "merged": tr("Merged"), "image": tr("As a picture")}
+        tips = {"full": tr("Every feature is drawn at every scale the layer is shown at"),
+                "merged": tr("The features of one style are joined into one shape while zoomed out: far "
+                             "less to load, the same look for plain fills. No inner outlines and no "
+                             "click on a single feature there"),
+                "image": tr("QGIS draws the layer as a picture while zoomed out: exactly the QGIS look, "
+                            "nothing to click there")}
         for key in modes:
-            self.mode.addItem(short[key], key)
-            self.mode.setItemData(self.mode.count() - 1, mode_labels()[key], Qt.ItemDataRole.ToolTipRole)
+            self.mode.addItem(names[key], key)
+            self.mode.setItemData(self.mode.count() - 1, tips[key], Qt.ItemDataRole.ToolTipRole)
         self.mode.setCurrentIndex(max(0, self.mode.findData(mode)))
-        self.mode.setToolTip(tr(
-            "Merged: the features of one style joined per tile (no inner outlines or popups there). "
-            "Image: rendered by QGIS (no popups there). Both keep the layer visible and its labels "
-            "as text; from the zoom set here on every feature is drawn"))
-        self.spin = QSpinBox()
-        self.spin.setRange(max(1, low + 1), max(low + 1, high))
-        self.spin.setPrefix(tr("below z"))
-        self.spin.setValue(max(self.spin.minimum(), min(self.spin.maximum(), int(below))))
-        for signal in (self.mode.currentIndexChanged, self.spin.valueChanged):
-            signal.connect(lambda *_: self.check.setChecked(True))
+        self.until = QComboBox()
+        for value in range(max(1, low + 1), max(low + 1, high) + 1):
+            self.until.addItem(tr("until {}").format(scale_text(zoom_load.scale_for_zoom(factor, value))), value)
+            self.until.setItemData(self.until.count() - 1, tr("Below zoom level {}").format(value),
+                                   Qt.ItemDataRole.ToolTipRole)
+        self.until.setToolTip(tr("Zoomed in to this scale and closer, every feature is drawn (and can be clicked)"))
+        self.set_below(below)
+        for signal in (self.mode.currentIndexChanged, self.until.currentIndexChanged):
             signal.connect(lambda *_: self._sync())
             signal.connect(lambda *_: on_change())
-        self.check.toggled.connect(lambda *_: on_change())
-        layout.addWidget(self.check)
         layout.addWidget(self.mode)
-        layout.addWidget(self.spin)
+        layout.addWidget(self.until)
         self._sync()
 
-    def _sync(self):
-        self.spin.setEnabled(self.mode.currentData() != "full")
+    def set_below(self, below) -> None:
+        last = self.until.itemData(self.until.count() - 1)
+        first = self.until.itemData(0)
+        self.until.setCurrentIndex(max(0, self.until.findData(max(first, min(last, int(below or last))))))
 
-    def chosen(self):
-        """(mode, below zoom or None) when ticked, else None."""
-        if not self.check.isChecked():
-            return None
+    def _sync(self):
+        self.until.setVisible(self.mode.currentData() != "full")
+
+    def value(self):
+        """(mode, below zoom or None)."""
         mode = self.mode.currentData()
-        return (mode, int(self.spin.value())) if mode != "full" else ("full", None)
+        return (mode, int(self.until.currentData())) if mode != "full" else ("full", None)
+
+
+class LoadBars(QWidget):
+    """Now and after: how much a visitor loads at once when zoomed out."""
+
+    def __init__(self):
+        super().__init__()
+        self.now = self.after = 0.0
+        self.setMinimumHeight(48)
+
+    def set_values(self, now: float, after: float) -> None:
+        self.now, self.after = float(now), float(after)
+        self.update()
+
+    def texts(self):
+        now = tr("{} to load at once").format(size_text(self.now))
+        if self.after >= self.now * 0.95:
+            return now, tr("{}: no lighter").format(size_text(self.after))
+        return now, tr("{}: {}× lighter").format(size_text(self.after),
+                                                 max(2, int(round(self.now / max(1.0, self.after)))))
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        metrics = self.fontMetrics()
+        names = (tr("Now"), tr("After"))
+        texts = self.texts()
+        left = max(metrics.horizontalAdvance(name) for name in names) + 10
+        room = max(40.0, self.width() - left - max(metrics.horizontalAdvance(text) for text in texts) - 16)
+        top = max(self.now, self.after, 1.0)
+        for row, (name, value, text, colour) in enumerate(zip(
+                names, (self.now, self.after), texts,
+                (RED if self.now >= zoom_load.HEAVY_BYTES else GREEN,
+                 RED if self.after >= zoom_load.HEAVY_BYTES * 1.5 else GREEN))):
+            y = 2 + row * 23
+            painter.setPen(self.palette().windowText().color())
+            painter.drawText(QRectF(0, y, left, 20), int(Qt.AlignmentFlag.AlignVCenter), name)
+            length = max(6.0, room * value / top)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colour))
+            painter.drawRoundedRect(QRectF(left, y + 3, length, 14), 3, 3)
+            painter.setPen(self.palette().windowText().color())
+            painter.drawText(QRectF(left + length + 8, y, self.width(), 20), int(Qt.AlignmentFlag.AlignVCenter), text)
 
 
 SPEED_KEY = "QWebMap/zoomLoadSpeed"
 
 
 def speed_names():
-    return [tr("Very slow"), tr("Slow"), tr("Balanced"), tr("Fast"), tr("Very fast")]
+    return [tr("Show the most"), tr("Show more"), tr("Balanced"), tr("Faster"), tr("Fastest")]
+
+
+def _title(text: str, scale: float = 1.2) -> QLabel:
+    label = QLabel(text)
+    font = label.font()
+    font.setBold(True)
+    font.setPointSizeF(font.pointSizeF() * scale)
+    label.setFont(font)
+    label.setWordWrap(True)
+    return label
 
 
 class ZoomLoadDialog(QDialog):
-    """The analysis result; ``chosen()`` after accept: {layer id:
-    (min scale or None, labels min scale or None)} of the checked rows."""
+    """The estimate in plain words. After accept: ``chosen()`` ({layer id:
+    (min scale or None, labels min scale or None)}) and ``chosen_modes()``
+    ({layer id: (mode, below zoom or None)}) of what differs from now."""
 
     def __init__(self, parent, loads, factor: float, zooms):
         super().__init__(parent)
@@ -153,118 +213,314 @@ class ZoomLoadDialog(QDialog):
             speed = int(QgsSettings().value(SPEED_KEY, zoom_load.BALANCED))
         except (TypeError, ValueError):
             speed = zoom_load.BALANCED
-        speed = max(0, min(len(zoom_load.SPEEDS) - 1, speed))
-        if speed != zoom_load.BALANCED:
-            zoom_load.resuggest(self.loads, self.zooms[1], speed)
-        self.setWindowTitle(tr("Zoomed-out load of the web map"))
-        self.resize(1120, 600)  # (the table's columns, uncut)
+        speed = max(0, min(FAST, speed))
+        self._updating = False
+        # What each answer of the first page would load ("as it is" is now).
+        self._answer_bytes = {}
+        mine = self.loads  # (as given, they hold the suggestion of the speed set last)
+        for answer in (zoom_load.BALANCED, FAST):
+            if answer != speed:
+                self.loads = copy.deepcopy(mine)
+                zoom_load.resuggest(self.loads, self.zooms[1], answer)
+            self._answer_bytes[answer] = self._worst(self._suggested_state())[1]
+            self.loads = mine
+        self.preset = speed  # a speed (index), "as-is" or "custom"
+        self.setWindowTitle(tr("Speed of the web map when zoomed out"))
         layout = QVBoxLayout(self)
-        intro = QLabel(tr(
-            "Estimated from a sample of each layer's features in the export extent. Zoomed out, one "
-            "tile holds a whole area: every feature in it is loaded and drawn, even when it is "
-            "smaller than a pixel, and every label is laid out though few of them fit. The ticked "
-            "zooms hide the features, or only the labels, when zoomed out beyond them; they are not "
-            "tiled there either. A layer that is heavy but still worth seeing is drawn merged per tile "
-            "or as images below a zoom instead (Drawn zoomed out). Every zoom can be changed by hand "
-            "(changing it ticks it); the lowest zoom removes a limit. Only the web map changes, not "
-            "the QGIS project."))
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
-        self.find = QLineEdit()
-        self.find.setClearButtonEnabled(True)
-        self.find.setPlaceholderText(tr("Find a layer…"))
-        self.find.setToolTip(tr("Shows the layers whose name contains this text (upper or lower case, "
-                                "accents not needed); hidden rows keep their ticks"))
-        self.find.textChanged.connect(self._filter_rows)
-        layout.addWidget(self.find)
-        speed_row = QHBoxLayout()
-        speed_row.addWidget(QLabel(tr("Zoomed out, the web map should be:")))
-        speed_row.addWidget(QLabel(tr("slow, showing much")))
-        self.speed = QSlider(Qt.Orientation.Horizontal)
-        self.speed.setRange(0, len(zoom_load.SPEEDS) - 1)
-        self.speed.setPageStep(1)
-        self.speed.setTickPosition(QSlider.TickPosition.TicksBelow)
-        self.speed.setValue(speed)
-        self.speed.setToolTip(tr(
-            "Faster: small features and crowded labels are hidden from closer zooms on (less to load "
-            "and draw zoomed out). Slower: more is shown zoomed out. Zoomed in, everything is shown "
-            "either way. Moving it suggests the zooms again (hand-set zooms are replaced)."))
-        speed_row.addWidget(self.speed, 1)
-        speed_row.addWidget(QLabel(tr("fast, showing little")))
-        self.speed_name = QLabel()
-        self.speed_name.setMinimumWidth(80)
-        speed_row.addWidget(self.speed_name)
-        layout.addLayout(speed_row)
-        self.table = QTableWidget(len(self.loads), COLUMNS)
-        self.table.setHorizontalHeaderLabels([
-            tr("Layer"), tr("Features"), tr("Busiest tile, zoomed out"), tr("Features from"),
-            tr("Drawn zoomed out"), tr("Labels, zoomed out"), tr("Labels from")])
-        self.table.horizontalHeaderItem(COL_MODE).setToolTip(tr(
-            "Suggested: the layer kept visible but lighter below a zoom, merged per tile (polygons) "
-            "or as images rendered by QGIS, where it is heavy but its features are not specks. "
-            "Untick Features from to keep it visible, so drawn, at every zoom out"))
-        self.table.horizontalHeaderItem(COL_NOW).setToolTip(tr(
-            "The layer's part of the heaviest tile at the most zoomed-out zoom it is shown at now"))
-        self.table.horizontalHeaderItem(COL_FROM).setToolTip(tr(
-            "Suggested: the layer (features and labels) hidden when zoomed out beyond this zoom; "
-            "below it the typical feature is smaller than a pixel or two"))
-        self.table.horizontalHeaderItem(COL_LABELS_NOW).setToolTip(tr(
-            "How many labels the heaviest tile has, and about how many of them can be placed"))
-        self.table.horizontalHeaderItem(COL_LABELS_FROM).setToolTip(tr(
-            "Suggested: only the labels hidden when zoomed out beyond this zoom; the features are "
-            "still drawn there"))
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        header = self.table.horizontalHeader()
-        for column in range(COLUMNS):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        self.picks = {}
-        for row, load in enumerate(self.loads):
-            self._fill_row(row, load)
-        self._show_speed_name()
-        for column, kind in ((COL_FROM, "features"), (COL_MODE, "mode"), (COL_LABELS_FROM, "labels")):
-            # Resizing to contents does not see the cell widgets.
-            widths = [picks[kind].sizeHint().width() + 8 for picks in self.picks.values() if kind in picks]
-            if widths:
-                header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
-                header.resizeSection(column, max(widths + [header.sectionSize(column)]))
-        layout.addWidget(self.table, 1)
-        self.summary = QLabel()
-        self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
+        self.pages = QStackedWidget()
+        layout.addWidget(self.pages, 1)
+        self.pages.addWidget(self._question_page())
+        self.pages.addWidget(self._layers_page())
+        row = QHBoxLayout()
+        note = QLabel(tr("Only the web map changes. Your QGIS project stays as it is."))
+        note.setStyleSheet(f"color:{GREY}")
+        row.addWidget(note, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        self.apply_button = buttons.addButton(tr("Apply the checked settings"),
-                                              QDialogButtonBox.ButtonRole.AcceptRole)
+        self.apply_button = buttons.addButton(tr("Apply"), QDialogButtonBox.ButtonRole.AcceptRole)
+        self.apply_button.setDefault(True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self._update_summary()
+        row.addWidget(buttons)
+        layout.addLayout(row)
+        self._fill_rows()
+        self._changed(by_hand=False)
         self.speed.valueChanged.connect(self._speed_changed)
-        width = sum(header.sectionSize(c) for c in range(COLUMNS)) + 60   # the whole table, no scrolling
-        screen = QGuiApplication.primaryScreen()
-        if screen is not None:
-            width = min(width, screen.availableGeometry().width() - 40)
-        self.resize(max(self.width(), width), self.height())
+        self.show_layers(False)
         owner = self.parentWidget()
         if owner is not None:  # centred over the Publish window
             centre = owner.frameGeometry().center()
             self.move(centre.x() - self.width() // 2, centre.y() - self.height() // 2)
 
-    def _show_speed_name(self) -> None:
-        self.speed_name.setText(speed_names()[self.speed.value()])
+    # ------------------------------------------------------------------ the first page: one question
+    def _question_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        self.verdict = QFrame()
+        verdict_layout = QVBoxLayout(self.verdict)
+        self.verdict_title = _title("")
+        self.verdict_text = QLabel()
+        self.verdict_text.setWordWrap(True)
+        verdict_layout.addWidget(self.verdict_title)
+        verdict_layout.addWidget(self.verdict_text)
+        layout.addWidget(self.verdict)
+        layout.addWidget(_title(tr("What should visitors see when zoomed out?"), 1.05))
+        self.answers = QButtonGroup(self)
+        self.answer_buttons, self.answer_cards, self.answer_sizes = {}, {}, {}
+        for key, name, text in (
+                ("as-is", tr("Leave it as it is"), tr("Nothing changes.")),
+                (zoom_load.BALANCED, tr("Balanced  (recommended)"),
+                 tr("Small things appear as the visitor zooms in, once they are big enough to see.")),
+                (FAST, tr("As fast as possible"),
+                 tr("Only the big picture until the visitor zooms in close.")),
+                ("custom", tr("My own choice"), tr("As set layer by layer."))):
+            card = QFrame()
+            card.setObjectName("answer")
+            card_layout = QHBoxLayout(card)
+            radio = QRadioButton()
+            self.answers.addButton(radio)
+            card_layout.addWidget(radio)
+            texts = QVBoxLayout()
+            texts.setSpacing(1)
+            texts.addWidget(QLabel(f"<b>{name}</b>"))
+            sub = QLabel(text)
+            sub.setStyleSheet(f"color:{GREY}")
+            sub.setWordWrap(True)
+            texts.addWidget(sub)
+            card_layout.addLayout(texts, 1)
+            size = QLabel()
+            size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            size.setToolTip(tr("About how much a visitor's browser loads at once for the heaviest view "
+                               "of the map (all layers together)"))
+            card_layout.addWidget(size)
+            card.mousePressEvent = lambda _event, r=radio: r.click()
+            radio.clicked.connect(lambda _on, k=key: self.set_answer(k))
+            self.answer_buttons[key], self.answer_cards[key], self.answer_sizes[key] = radio, card, size
+            layout.addWidget(card)
+        self.changes_title = _title("", 1.05)
+        self.more = QPushButton(tr("Choose layer by layer…"))
+        self.more.setFlat(True)
+        self.more.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more.setStyleSheet("QPushButton{color:palette(link);text-decoration:underline;text-align:left;"
+                                "border:none;padding:2px 0}")
+        self.more.setToolTip(tr("Every layer: when it appears, whether it is drawn merged or as a picture "
+                                "until a scale, and when its labels appear"))
+        self.more.clicked.connect(lambda: self.show_layers(True))
+        title_row = QHBoxLayout()
+        title_row.addWidget(self.changes_title, 1)
+        title_row.addWidget(self.more)
+        layout.addLayout(title_row)
+        self.changes_label = QLabel()
+        self.changes_label.setWordWrap(True)
+        self.changes_label.setTextFormat(Qt.TextFormat.RichText)
+        self.changes_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(self.changes_label)
+        scroll.setMinimumHeight(110)
+        layout.addWidget(scroll, 1)
+        return page
 
-    def _speed_changed(self, value: int) -> None:
-        """Suggest the zooms again at this speed (remembered for next time)."""
-        QgsSettings().setValue(SPEED_KEY, int(value))
-        zoom_load.resuggest(self.loads, self.zooms[1], value)
+    # ------------------------------------------------------------------ the second page: layer by layer
+    def _layers_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        top = QHBoxLayout()
+        self.back = QPushButton(tr("◀ Back"))
+        self.back.setToolTip(tr("Back to the simple question (what is set here is kept)"))
+        self.back.clicked.connect(lambda: self.show_layers(False))
+        top.addWidget(self.back)
+        top.addWidget(_title(tr("When does each layer appear as the visitor zooms in?")), 1)
+        layout.addLayout(top)
+        intro = QLabel(tr(
+            "When a visitor sees the whole area, thousands of tiny things are loaded but cannot be told "
+            "apart. Let them appear as the visitor zooms in, or draw the layer lighter until then. Zoomed "
+            "in, everything is always shown."))
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        speed_row = QHBoxLayout()
+        speed_row.addWidget(QLabel(tr("<b>Suggest for me:</b>")))
+        speed_row.addWidget(QLabel(tr("show more")))
+        self.speed = QSlider(Qt.Orientation.Horizontal)
+        self.speed.setRange(0, FAST)
+        self.speed.setPageStep(1)
+        self.speed.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.speed.setFixedWidth(220)
+        self.speed.setValue(self.preset if isinstance(self.preset, int) else zoom_load.BALANCED)
+        self.speed.setToolTip(tr(
+            "Faster map: small features and crowded labels appear only when zoomed in closer (less to "
+            "load and draw zoomed out). Show more: more is shown zoomed out. Zoomed in, everything is "
+            "shown either way. Moving it suggests every layer again (what was set by hand is replaced)."))
+        speed_row.addWidget(self.speed)
+        speed_row.addWidget(QLabel(tr("faster map")))
+        self.speed_name = QLabel()
+        speed_row.addSpacing(8)
+        speed_row.addWidget(self.speed_name)
+        speed_row.addStretch(1)
+        self.find = QLineEdit()
+        self.find.setClearButtonEnabled(True)
+        self.find.setPlaceholderText(tr("Find a layer…"))
+        self.find.setMaximumWidth(220)
+        self.find.setToolTip(tr("Shows the layers whose name contains this text (upper or lower case, "
+                                "accents not needed); hidden rows keep their settings"))
+        self.find.textChanged.connect(self._filter_rows)
+        speed_row.addWidget(self.find)
+        layout.addLayout(speed_row)
+        self.bars = LoadBars()
+        layout.addWidget(self.bars)
+        self.table = QTableWidget(len(self.loads), COLUMNS)
+        self.table.setHorizontalHeaderLabels([tr("Layer"), tr("Why"), tr("Appears"),
+                                              tr("Lighter when zoomed out"), tr("Its labels appear")])
+        self.table.horizontalHeaderItem(COL_WHY).setToolTip(tr(
+            "Slow: zoomed out, the layer puts more on the screen at once than is worth loading and drawing"))
+        self.table.horizontalHeaderItem(COL_FROM).setToolTip(tr(
+            "Hidden while the map shows more than this scale; shown once the visitor zooms in to it or closer"))
+        self.table.horizontalHeaderItem(COL_MODE).setToolTip(tr(
+            "Keeps a heavy layer visible when zoomed out, drawn lighter until a scale: merged (the "
+            "features of one style joined) or as a picture drawn by QGIS. Zoomed in to that scale and "
+            "closer, every feature is drawn"))
+        self.table.horizontalHeaderItem(COL_LABELS).setToolTip(tr(
+            "Only the labels are hidden while the map shows more than this scale; the layer itself is "
+            "still drawn there"))
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        layout.addWidget(self.table, 1)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.summary.setStyleSheet(f"color:{GREY}")
+        layout.addWidget(self.summary)
+        return page
+
+    def show_layers(self, on: bool) -> None:
+        """The layer-by-layer page (or the simple question)."""
+        self.pages.setCurrentIndex(1 if on else 0)
+        width, height = (1000, 620) if on else (820, 640)
+        if on:
+            header = self.table.horizontalHeader()
+            width = max(width, sum(header.sectionSize(c) for c in range(COLUMNS)) + 60)
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            width, height = min(width, area.width() - 40), min(height, area.height() - 60)
+        self.resize(width, max(height, self.minimumSizeHint().height()))
+
+    # ------------------------------------------------------------------ rows
+    def _why(self, load):
+        """(slow, the reason in plain words)."""
+        start = load.shown_from
+        what = kind_text(load.kind, load.features)
+        if not load.draws_features:
+            what = tr("labels only")
+        if load.suggested_from is not None:
+            scale = scale_text(zoom_load.scale_for_zoom(self.factor, load.suggested_from))
+            reason = tr("a solid blot until {}") if load.kind == "point" else tr("too small to see until {}")
+            return True, f"{what}:<br>" + reason.format(scale)
+        if load.mode_suggested():
+            return True, tr("{}:<br>a lot to load at once when zoomed out").format(what)
+        if load.suggested_labels_from is not None:
+            labels = load.label_count(load.labels_from)
+            return True, tr("{} labels at once,<br>about {}% of them fit").format(
+                count_text(labels), max(1, int(round(load.labels_shown(load.labels_from) * 100))))
+        if load.heavy(start):
+            return True, tr("{}:<br>heavy, but worth seeing").format(what)
+        return False, what
+
+    def _suggested_state(self):
+        """{layer id: (appears from zoom, (mode, below), labels from zoom or
+        None)} as suggested now (where nothing is suggested: as it is)."""
+        state = {}
+        for load in self.loads:
+            start = load.suggested_from if load.suggested_from is not None else load.shown_from
+            mode = (load.suggested_mode, load.suggested_mode_below) if load.mode_suggested() \
+                else (load.zoomed_out, load.zoomed_out_below)
+            labels = None
+            if load.labels and load.label_share > 0:
+                labels = load.suggested_labels_from if load.suggested_labels_from is not None else load.labels_from
+            state[load.layer_id] = (start, mode, labels)
+        return state
+
+    def _current_state(self):
+        return {load.layer_id: (load.shown_from, (load.zoomed_out, load.zoomed_out_below),
+                                load.labels_from if load.labels and load.label_share > 0 else None)
+                for load in self.loads}
+
+    def _fill_rows(self) -> None:
+        """The table's rows, with the suggestions of the speed now."""
+        self._updating = True
+        low, high = self.zooms
+        self.picks = {}
+        state = self._suggested_state()
         for row, load in enumerate(self.loads):
-            for column in (COL_FROM, COL_MODE, COL_LABELS_FROM):
+            for column in (COL_WHY, COL_FROM, COL_MODE, COL_LABELS):
                 self.table.removeCellWidget(row, column)
-            self._fill_row(row, load)
+            item = QTableWidgetItem(short_name(load.name))
+            item.setToolTip(load.name)
+            item.setData(Qt.ItemDataRole.UserRole, load.name)  # the whole name, for the search
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
+            self.table.setItem(row, COL_LAYER, item)
+            slow, reason = self._why(load)
+            why = QLabel("<span style='color:{}'>● {}</span>&nbsp; {}".format(
+                RED if slow else GREEN, tr("Slow") if slow else tr("Fine"), reason))
+            why.setContentsMargins(6, 0, 10, 0)
+            count, size = load.drawn(load.shown_from)
+            why.setToolTip(tr("Zoomed out as far as it is shown now (zoom level {}): {} at once, about {}").format(
+                load.shown_from, kind_text(load.kind, count), size_text(size)))
+            self.table.setCellWidget(row, COL_WHY, why)
+            start, (mode, below), labels = state[load.layer_id]
+            picks = {}
+            if load.draws_features:
+                picks["features"] = _ScalePick(start, low, high, self.factor, tr("always"), load.suggested_from)
+                picks["mode"] = _ModePick(load.modes(), mode, below or load.suggested_from or high, low, high, self.factor, self._changed)
+                if load.kind == "polygon" and load.merge_note:
+                    note = tr("A picture suits it better than merging: {}").format(load.merge_note)
+                    index = picks["mode"].mode.findData("merged")
+                    if index >= 0:
+                        picks["mode"].mode.setItemData(index, note, Qt.ItemDataRole.ToolTipRole)
+                self.table.setCellWidget(row, COL_FROM, self._cell(picks["features"]))
+                self.table.setCellWidget(row, COL_MODE, picks["mode"])
+            if labels is not None:
+                picks["labels"] = _ScalePick(labels, low, high, self.factor, tr("with the layer"),
+                                             load.suggested_labels_from)
+                self.table.setCellWidget(row, COL_LABELS, self._cell(picks["labels"]))
+            else:
+                none = QLabel(tr("no labels") if not load.labels else tr("no label texts"))
+                none.setStyleSheet("color:#999")
+                none.setContentsMargins(8, 0, 8, 0)
+                self.table.setCellWidget(row, COL_LABELS, none)
+            for name in ("features", "labels"):
+                if name in picks:
+                    picks[name].currentIndexChanged.connect(lambda *_: self._changed())
+            self.picks[load.layer_id] = picks
+        self._updating = False
+        self.table.resizeColumnsToContents()
+        self.table.resizeRowsToContents()
+        header = self.table.horizontalHeader()
+        for column in (COL_WHY, COL_FROM, COL_MODE, COL_LABELS):
+            widths = [self.table.cellWidget(row, column).sizeHint().width() + 12
+                      for row in range(self.table.rowCount()) if self.table.cellWidget(row, column) is not None]
+            if column == COL_MODE:  # (room for "until …" when a layer is set to merged later)
+                widths = [pick["mode"].mode.sizeHint().width() + pick["mode"].until.sizeHint().width() + 28
+                          for pick in self.picks.values() if "mode" in pick]
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+            header.resizeSection(column, max(widths + [header.sectionSize(column)]))
         self._filter_rows(self.find.text())
-        self._show_speed_name()
-        self._update_summary()
+
+    @staticmethod
+    def _cell(widget) -> QWidget:
+        holder = QWidget()
+        layout = QHBoxLayout(holder)
+        layout.setContentsMargins(4, 0, 4, 0)
+        layout.addWidget(widget)
+        return holder
 
     def _filter_rows(self, text: str) -> None:
         for row in range(self.table.rowCount()):
@@ -272,148 +528,268 @@ class ZoomLoadDialog(QDialog):
             name = (item.data(Qt.ItemDataRole.UserRole) or item.text()) if item else ""
             self.table.setRowHidden(row, bool(text) and not matches(name, text))
 
-    # ------------------------------------------------------------------ rows
-    def _item(self, row: int, column: int, text: str, tip: str = "") -> QTableWidgetItem:
-        item = QTableWidgetItem(text)
-        if tip:
-            item.setToolTip(tip)
-        if column != COL_LAYER:
-            item.setTextAlignment(int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
-        self.table.setItem(row, column, item)
-        return item
+    def _set_state(self, state) -> None:
+        self._updating = True
+        for load in self.loads:
+            picks = self.picks.get(load.layer_id, {})
+            start, (mode, below), labels = state[load.layer_id]
+            if "features" in picks:
+                picks["features"].set_zoom(start)
+            if "mode" in picks:
+                picks["mode"].mode.setCurrentIndex(max(0, picks["mode"].mode.findData(mode)))
+                if below:
+                    picks["mode"].set_below(below)
+            if "labels" in picks and labels is not None:
+                picks["labels"].set_zoom(labels)
+        self._updating = False
 
-    def _fill_row(self, row: int, load) -> None:
-        high = self.zooms[1]
-        item = self._item(row, COL_LAYER, short_name(load.name), load.name)
-        item.setData(Qt.ItemDataRole.UserRole, load.name)  # the whole name, for the search
-        self._item(row, COL_COUNT, count_text(load.features))
-        start = load.shown_from
-        count, feature_bytes = load.drawn(start)
-        if not load.draws_features:
-            text = tr("z{}: labels only").format(start)
-        elif load.zoomed_out != "full" and load.zoomed_out_below and start < load.zoomed_out_below:
-            text = tr("z{}: {}, {}").format(start, tr("merged") if load.zoomed_out == "merged" else tr("image"),
-                                           size_text(feature_bytes) if feature_bytes else tr("no vector data"))
-        elif count == 1:
-            text = tr("z{}: 1 feature, {}").format(start, size_text(feature_bytes))
-        else:
-            text = tr("z{}: {} features, {}").format(start, count_text(count), size_text(feature_bytes))
-        self._item(row, COL_NOW, text, tr("Shown now from zoom {} on").format(start)
-                   + (tr("\nHeavy: slows the map down") if load.heavy(start) else ""))
-        picks = {}
-        low = self.zooms[0]
-        # Every layer's zooms can be set by hand: a suggestion is ticked, else
-        # the zoom it is shown from now is offered unticked.
-        if load.draws_features:
-            suggested = load.suggested_from is not None
-            picks["features"] = _ZoomPick(load.suggested_from if suggested else start, low, high,
-                                          self.factor, suggested, self._update_summary)
-            if not suggested:
-                picks["features"].setToolTip(tr("Light enough") if not load.heavy(start)
-                                             else tr("Visible there"))
-            self.table.setCellWidget(row, COL_FROM, picks["features"])
-        else:
-            self._item(row, COL_FROM, "—", tr("Labels only"))
-        if load.draws_features:
-            suggested = load.suggested_mode is not None
-            mode = load.suggested_mode if suggested else load.zoomed_out
-            below = load.suggested_mode_below if suggested else (load.zoomed_out_below or high)
-            picks["mode"] = _ModePick(load.modes(), mode, below, low, high,
-                                      load.mode_suggested(), self._update_summary)
-            if load.kind == "polygon" and load.merge_note:
-                note = tr("Image rather than merged: {}").format(load.merge_note)
-                picks["mode"].setToolTip(note)
-                index = picks["mode"].mode.findData("merged")
-                if index >= 0:
-                    picks["mode"].mode.setItemData(index, note, Qt.ItemDataRole.ToolTipRole)
-            elif not load.mode_suggested():
-                picks["mode"].setToolTip(
-                    tr("Light enough") if not suggested
-                    else tr("Hidden there by the suggested limit; untick it to keep the layer visible this way"))
-            self.table.setCellWidget(row, COL_MODE, picks["mode"])
-        else:
-            self._item(row, COL_MODE, "—", tr("Labels only"))
-        if load.labels and load.label_share > 0:
-            begin = load.labels_from
-            labels = load.tile_features.get(begin, 0) * load.label_share
-            placed = load.labels_shown(begin)
-            self._item(row, COL_LABELS_NOW, tr("z{}: {} labels, ~{}% fit").format(
-                begin, count_text(labels), max(1, int(round(placed * 100))) if labels else 0),
-                tr("Shown now from zoom {} on").format(begin)
-                + (tr("\nMany labels: slow to draw (each is laid out, even the hidden ones)")
-                   if load.labels_heavy(begin) else ""))
-            suggested = load.suggested_labels_from is not None
-            picks["labels"] = _ZoomPick(load.suggested_labels_from if suggested else begin, low, high,
-                                        self.factor, suggested, self._update_summary)
-            if not suggested:
-                picks["labels"].setToolTip(tr("Most labels fit there"))
-            self.table.setCellWidget(row, COL_LABELS_FROM, picks["labels"])
-        else:
-            self._item(row, COL_LABELS_NOW, tr("no labels") if not load.labels else tr("no label texts"))
-            self._item(row, COL_LABELS_FROM, "")
-        self.picks[load.layer_id] = picks
+    def state(self):
+        """{layer id: (appears from zoom, (mode, below), labels from zoom or
+        None)} as the rows are set."""
+        state = {}
+        for load in self.loads:
+            picks = self.picks.get(load.layer_id, {})
+            start = picks["features"].zoom() if "features" in picks else load.shown_from
+            mode = picks["mode"].value() if "mode" in picks else (load.zoomed_out, load.zoomed_out_below)
+            labels = picks["labels"].zoom() if "labels" in picks else None
+            state[load.layer_id] = (start, mode, labels)
+        return state
 
-    # ------------------------------------------------------------------ result
-    def _mode(self, load):
-        """(mode, below) with the checked pick applied."""
-        pick = self.picks.get(load.layer_id, {}).get("mode")
-        chosen = pick.chosen() if pick is not None else None
-        return chosen if chosen is not None else (load.zoomed_out, load.zoomed_out_below)
+    # ------------------------------------------------------------------ answers
+    def set_answer(self, key) -> None:
+        """An answer of the first page: "as-is", a speed (BALANCED, FAST) or
+        "custom" (the rows as they are)."""
+        if key == "custom":
+            self.preset = "custom"
+            self._changed(by_hand=False)
+            return
+        if key == "as-is":
+            self.preset = "as-is"
+            self._set_state(self._current_state())
+            self._changed(by_hand=False)
+            return
+        self.speed.setValue(int(key))  # (suggests again when it moves)
+        self.preset = int(key)
+        QgsSettings().setValue(SPEED_KEY, int(key))
+        self._set_state(self._suggested_state())
+        self._changed(by_hand=False)
 
-    def _limits(self, load):
-        """(features from, labels from) zooms with the checked picks applied."""
-        picks = self.picks.get(load.layer_id, {})
-        features = picks["features"].chosen() if "features" in picks else None
-        labels = picks["labels"].chosen() if "labels" in picks else None
-        start = load.shown_from if features is None else features
-        return start, max(start, load.labels_from if labels is None else labels)
+    def _speed_changed(self, value: int) -> None:
+        """Suggest every layer again at this speed (remembered for next time)."""
+        QgsSettings().setValue(SPEED_KEY, int(value))
+        zoom_load.resuggest(self.loads, self.zooms[1], value)
+        self.preset = int(value)
+        self._fill_rows()
+        self._changed(by_hand=False)
 
-    def _tile_bytes(self, zoom: int, after: bool) -> float:
+    def _changed(self, by_hand: bool = True) -> None:
+        """A row was set (``by_hand``) or an answer chosen: the answer shown,
+        the numbers and the list of changes."""
+        if self._updating:
+            return
+        if by_hand:
+            self.preset = "custom"
+        self._show_answer()
+        self._update_summary()
+
+    def _show_answer(self) -> None:
+        shown = self.preset if self.preset in ("as-is", zoom_load.BALANCED, FAST) else "custom"
+        custom = self.answer_cards["custom"]
+        if custom.isHidden() == (shown == "custom"):
+            custom.setVisible(shown == "custom")
+            if self.pages.currentIndex() == 0:  # (one more answer: the page needs the room)
+                self.resize(self.width(), max(self.height(), self.minimumSizeHint().height()))
+        for key, radio in self.answer_buttons.items():
+            radio.setChecked(key == shown)
+            self.answer_cards[key].setStyleSheet(
+                "QFrame#answer{{background:{};border:1px solid {};border-radius:6px}}".format(
+                    "palette(alternate-base)" if key == shown else "palette(base)",
+                    "palette(highlight)" if key == shown else "palette(mid)"))
+        self.speed_name.setText("<b>{}</b>".format(
+            speed_names()[self.speed.value()] if isinstance(self.preset, int)
+            else tr("As it is now") if self.preset == "as-is" else tr("My own choice")))
+
+    # ------------------------------------------------------------------ numbers
+    def _tile_bytes(self, zoom: int, state) -> float:
         total = 0.0
         for load in self.loads:
-            start, labels_start = self._limits(load) if after else (load.shown_from, load.labels_from)
+            start, mode, labels = state[load.layer_id]
+            labels_start = max(start, labels if labels is not None else load.labels_from)
             if zoom >= start:
-                total += load.drawn(zoom, *(self._mode(load) if after else (None, None)))[1]
+                total += load.drawn(zoom, *mode)[1]
             if load.labels and zoom >= labels_start:
                 total += load.label_bytes.get(zoom, 0)
         return total
 
-    def _update_summary(self) -> None:
+    def _worst(self, state):
+        """(zoom, bytes) of the heaviest view with the layers in ``state``."""
         low, high = self.zooms
-        worst_now = max(range(low, high + 1), key=lambda z: self._tile_bytes(z, False))
-        now, after = self._tile_bytes(worst_now, False), self._tile_bytes(worst_now, True)
-        worst_after = max(range(low, high + 1), key=lambda z: self._tile_bytes(z, True))
-        text = tr("Heaviest tile now: about {} (zoom {}, all layers together).").format(
-            size_text(now), worst_now)
-        if self.chosen() or self.chosen_modes():
-            text += " " + tr("With the checked limits: about {} (zoom {}); {} at zoom {}.").format(
-                size_text(self._tile_bytes(worst_after, True)), worst_after, size_text(after), worst_now)
-        self.summary.setText(text)
+        zoom = max(range(low, high + 1), key=lambda z: self._tile_bytes(z, state))
+        return zoom, self._tile_bytes(zoom, state)
 
+    def load_now_after(self):
+        """(bytes now, bytes with the rows as set) of the heaviest view."""
+        return self._worst(self._current_state())[1], self._worst(self.state())[1]
+
+    def changes(self):
+        """What the rows change, in plain words: [(layer name, [parts])]."""
+        out = []
+        current, state = self._current_state(), self.state()
+        for load in self.loads:
+            (start, mode, labels), (now_start, now_mode, now_labels) = state[load.layer_id], current[load.layer_id]
+            parts = []
+            if start != now_start:
+                parts.append(tr("always shown") if start <= self.zooms[0] else tr("appears when zoomed in to {}").format(
+                    scale_text(zoom_load.scale_for_zoom(self.factor, start))))
+            if mode != now_mode:
+                if mode[0] == "full":
+                    parts.append(tr("every feature drawn again"))
+                else:
+                    parts.append((tr("drawn merged until {}") if mode[0] == "merged"
+                                  else tr("drawn as a picture until {}")).format(
+                                      scale_text(zoom_load.scale_for_zoom(self.factor, mode[1]))))
+            if labels is not None:
+                with_layer, was_with = labels <= start, now_labels <= now_start
+                if with_layer and not was_with:
+                    parts.append(tr("labels with the layer"))
+                elif not with_layer and labels != now_labels:
+                    parts.append(tr("labels from {}").format(
+                        scale_text(zoom_load.scale_for_zoom(self.factor, labels))))
+            if parts:
+                out.append((load.name, parts))
+        return out
+
+    def _update_summary(self) -> None:
+        current = self._current_state()
+        now_zoom, now = self._worst(current)
+        after_zoom, after = self._worst(self.state())
+        self.bars.set_values(now, after)
+        slow = [load for load in self.loads if self._why(load)[0]]
+        heavy = now >= zoom_load.HEAVY_BYTES or bool(slow)
+        self.verdict.setStyleSheet(
+            "QFrame{{background:{};border:1px solid {};border-radius:6px}} QLabel{{border:none;"
+            "background:transparent;color:#222}}".format(*(("#fdf3dc", "#e0b25c") if heavy else ("#e3f4e6", "#7fbf8a"))))
+        if heavy:
+            self.verdict_title.setText(tr("Zoomed out, this map would be slow"))
+            self.verdict_text.setText(tr(
+                "{} of your {} layers have so many small things that a visitor who sees the whole area "
+                "must load about {} at once, mostly to draw things too small to see.").format(
+                    len(slow), len(self.loads), size_text(now)))
+        else:
+            self.verdict_title.setText(tr("Zoomed out, this map is fine"))
+            self.verdict_text.setText(tr("A visitor who sees the whole area loads about {} at once. "
+                                         "Nothing needs to change.").format(size_text(now)))
+        sizes = {"as-is": now, zoom_load.BALANCED: self._answer_bytes[zoom_load.BALANCED],
+                 FAST: self._answer_bytes[FAST], "custom": after}
+        for key, label in self.answer_sizes.items():
+            colour = RED if sizes[key] >= max(zoom_load.HEAVY_BYTES * 1.5, now * 0.9) and heavy else GREEN
+            label.setText("<b style='color:{}'>{}</b><br><span style='color:{}'>{}</span>".format(
+                colour, size_text(sizes[key]), GREY, tr("loaded at once")))
+        changes = self.changes()
+        names = {"as-is": tr("Nothing changes"), "custom": tr("What changes")}
+        self.changes_title.setText(names.get(self.preset) or (
+            tr("What changes with “{}”").format(speed_names()[self.preset]) if changes else tr("Nothing changes")))
+        rows = ["<tr><td style='padding-right:18px'><b>{}</b></td><td>{}</td></tr>".format(
+            short_name(name, 40), "; ".join(parts)) for name, parts in changes]
+        same = [load.name for load in self.loads if load.name not in {name for name, _ in changes}]
+        if same and changes:
+            rows.append("<tr><td style='padding-right:18px'><b>{}</b></td><td style='color:{}'>{}</td></tr>".format(
+                tr("{} other layer(s)").format(len(same)) if len(same) > 3 else ", ".join(short_name(n, 30) for n in same),
+                GREY, tr("no change")))
+        self.changes_label.setText("<table cellspacing='3'>{}</table>".format("".join(rows)) if changes
+                             else "<span style='color:{}'>{}</span>".format(GREY, tr("Every layer stays as it is.")))
+        text = tr("Heaviest view now: about {} (zoom level {}, all layers together).").format(size_text(now), now_zoom)
+        if changes:
+            text += " " + tr("As set here: about {} (zoom level {}).").format(size_text(after), after_zoom)
+        self.summary.setText(text)
+        self.apply_button.setEnabled(bool(changes))
+        self.apply_button.setToolTip("" if changes else tr("Nothing to apply: every layer is as it is now"))
+
+    # ------------------------------------------------------------------ result
     def chosen(self):
         """{layer id: (min scale or None, labels min scale or None)} of the
-        ticked zooms (layers without one are left out); 0: no limit."""
+        rows whose scales differ from now (None: that limit stays; 0: no
+        limit)."""
         result = {}
         for load in self.loads:
             picks = self.picks.get(load.layer_id, {})
-            features = picks["features"].chosen() if "features" in picks else None
-            labels = picks["labels"].chosen() if "labels" in picks else None
+            features = labels = None
+            start = load.shown_from
+            if "features" in picks and picks["features"].zoom() != load.shown_from:
+                features, start = picks["features"].scale(), picks["features"].zoom()
+            if "labels" in picks:
+                zoom = picks["labels"].zoom()
+                with_layer, was_with = zoom <= start, load.labels_from <= load.shown_from
+                if with_layer and not was_with:
+                    labels = 0.0  # (hidden there anyway: no labels limit of its own)
+                elif not with_layer and zoom != load.labels_from:
+                    labels = picks["labels"].scale()
             if features is None and labels is None:
                 continue
-            if labels is not None and features is not None and labels <= features:
-                labels = None  # the layer is hidden there anyway
-            result[load.layer_id] = (
-                picks["features"].scale() if features is not None else None,
-                picks["labels"].scale() if labels is not None else None)
+            result[load.layer_id] = (features, labels)
         return result
 
     def chosen_modes(self):
-        """{layer id: (mode, below zoom or None)} of the ticked Drawn zoomed
-        out picks that change the layer's mode."""
+        """{layer id: (mode, below zoom or None)} of the rows whose drawing
+        when zoomed out differs from now."""
         result = {}
         for load in self.loads:
             pick = self.picks.get(load.layer_id, {}).get("mode")
-            chosen = pick.chosen() if pick is not None else None
-            if chosen is not None and chosen != (load.zoomed_out, load.zoomed_out_below):
-                result[load.layer_id] = chosen
+            if pick is not None and pick.value() != (load.zoomed_out, load.zoomed_out_below):
+                result[load.layer_id] = pick.value()
         return result
+
+
+class SlowMapQuestion(QDialog):
+    """Before an export of a map that would be slow zoomed out: make it
+    fast, choose, keep everything or cancel. ``answer``: "fast" | "faster"
+    (choose) | "as-is" | "cancel"; ``remind``: ask again next time."""
+
+    def __init__(self, parent, names, now: float, after: float):
+        super().__init__(parent)
+        self.answer = "cancel"
+        self.setWindowTitle(tr("Before the map is made"))
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        layout.addWidget(_title(tr("This map would be slow when zoomed out")))
+        shown = [short_name(name, 30) for name in names[:4]]
+        listed = ", ".join(shown) + (" " + tr("and {} more").format(len(names) - 4) if len(names) > 4 else "")
+        text = QLabel(tr("{} have many things too small to see, or too many labels, when the whole area is "
+                         "on screen. They can appear as the visitor zooms in.").format(listed)
+                      if len(names) > 1 else
+                      tr("{} has many things too small to see, or too many labels, when the whole area is "
+                         "on screen. They can appear as the visitor zooms in.").format(listed))
+        text.setWordWrap(True)
+        layout.addWidget(text)
+        bars = self.bars = LoadBars()
+        bars.set_values(now, after)
+        layout.addWidget(bars)
+        row = QHBoxLayout()
+        fast = QPushButton(tr("Make it fast  (recommended)"))
+        fast.setDefault(True)
+        fast.setMinimumHeight(32)
+        fast.setToolTip(tr("Applies the suggested settings to these layers, then makes the map"))
+        choose = QPushButton(tr("Let me choose…"))
+        keep = QPushButton(tr("Keep everything"))
+        keep.setToolTip(tr("Makes the map as it is (slow when zoomed out)"))
+        cancel = QPushButton(tr("Cancel"))
+        for button, answer in ((fast, "fast"), (choose, "faster"), (keep, "as-is"), (cancel, "cancel")):
+            button.clicked.connect(lambda _on=False, a=answer: self._answer(a))
+            row.addWidget(button)
+            if button is keep:
+                row.addStretch(1)
+        layout.addLayout(row)
+        self.again = QCheckBox(tr("Check this before every export"))
+        self.again.setChecked(True)
+        self.again.setToolTip(tr("Unticked: exports no longer check this (the Map tab's Speed when zoomed "
+                                 "out… button still does)"))
+        layout.addWidget(self.again)
+        self.resize(680, self.sizeHint().height())
+
+    def _answer(self, answer: str) -> None:
+        self.answer = answer
+        self.accept()
+
+    @property
+    def remind(self) -> bool:
+        return self.again.isChecked()
