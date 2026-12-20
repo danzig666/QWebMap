@@ -2575,3 +2575,18 @@ Reimplemented, no code copied.
 * `i_fields`: minimum height for its header and 12 rows; the Interaction tab scrolls
   (tests/integration/test_publish_dialog_review.py `test_an_empty_map_cannot_be_made`,
   `test_the_field_table_has_room_for_its_fields`).
+
+## 4.65.0 — the zoomed-out window in plain words
+
+* `src/gui/zoom_load_dialog.py` rewritten. `ZoomLoadDialog` has two pages (`pages`): the question
+  (`set_answer("as-is" | BALANCED | FAST | "custom")`, sizes per answer, `changes()` in words) and
+  the layer table (`show_layers`). Rows hold `_ScalePick` (a scale drop-down; the lowest zoom is
+  "always" / "with the layer") and `_ModePick` (mode + "until" scale). No tick boxes: `chosen()` and
+  `chosen_modes()` return only what differs from the layer's settings now. `LoadBars` paints
+  Now/After. The answers' sizes are computed on copies of the loads (`resuggest`).
+* `SlowMapQuestion` replaces the message box before an export; `PublishDialog._ask_zoom_load(slow,
+  now, after)` returns "fast" (applies the suggestion, then exports), "faster" (opens the window),
+  "as-is" or "cancel". The Map tab's button is *Speed when zoomed out…*.
+* Tests: tests/integration/test_publish_scale_limits.py (answers, merged until a scale,
+  `test_export_makes_a_slow_map_fast_in_one_click`, `test_the_question_before_an_export`),
+  tests/integration/test_publish_dialog_layers.py.
