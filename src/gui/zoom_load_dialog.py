@@ -33,8 +33,8 @@ from ..publishing import zoom_load
 from .layer_search import matches
 from .scale_range import scale_text
 
-COL_LAYER, COL_WHY, COL_FROM, COL_MODE, COL_LABELS = range(5)
-COLUMNS = 5
+COL_LAYER, COL_WHY, COL_OUT, COL_LABELS = range(4)
+COLUMNS = 4
 RED, GREEN, GREY = "#c0392b", "#1e8449", "#666666"
 FAST = len(zoom_load.SPEEDS) - 1
 
@@ -94,52 +94,142 @@ class _ScalePick(QComboBox):
         return 0.0 if self.zoom() <= self.low else zoom_load.scale_for_zoom(self.factor, self.zoom())
 
 
-class _ModePick(QWidget):
-    """How a layer is drawn zoomed out: "[Merged ▾] until [1:9 000 ▾]"."""
+def normal_mode(start: int, mode):
+    """(mode, below) as it works: a lighter drawing that ends where the
+    layer only appears draws nothing, so it is every feature."""
+    kind, below = mode
+    if kind in (None, "", "full") or not below or int(below) <= int(start):
+        return ("full", None)
+    return (kind, int(below))
 
-    def __init__(self, modes, mode: str, below: int, low: int, high: int, factor: float, on_change):
+
+class _OutPick(QWidget):
+    """What a layer is while the visitor is zoomed out, in the order the
+    visitor meets it: "[Hidden ▾] until [1:18 000 ▾]", "[Merged together ▾]
+    until [1:9 000 ▾]", "[Hidden, then merged together ▾] until [1:18 000 ▾]
+    then until [1:9 000 ▾]", or "[Shown in full ▾]". Zoomed in past the last
+    scale, every feature is drawn."""
+
+    def __init__(self, modes, low: int, high: int, factor: float, on_change, merge_note: str = ""):
         super().__init__()
+        self.low, self.high = int(low), max(int(low) + 1, int(high))
+        self._on_change, self._setting = on_change, False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
-        self.mode = QComboBox()
-        names = {"full": tr("Every single feature"), "merged": tr("Merged together"), "image": tr("As a picture")}
-        tips = {"full": tr("Nothing is simplified: every feature is loaded and drawn one by one at every scale "
-                           "the layer is shown at (the heaviest)"),
-                "merged": tr("The features of one style are joined into one shape while zoomed out: far "
-                             "less to load, the same look for plain fills. No inner outlines and no "
-                             "click on a single feature there"),
-                "image": tr("QGIS draws the layer as a picture while zoomed out: exactly the QGIS look, "
-                            "nothing to click there")}
-        for key in modes:
-            self.mode.addItem(names[key], key)
-            self.mode.setItemData(self.mode.count() - 1, tips[key], Qt.ItemDataRole.ToolTipRole)
-        self.mode.setCurrentIndex(max(0, self.mode.findData(mode)))
-        self.until = QComboBox()
-        for value in range(max(1, low + 1), max(low + 1, high) + 1):
-            self.until.addItem(tr("until {}").format(scale_text(zoom_load.scale_for_zoom(factor, value))), value)
-            self.until.setItemData(self.until.count() - 1, tr("Below zoom level {}").format(value),
-                                   Qt.ItemDataRole.ToolTipRole)
-        self.until.setToolTip(tr("Zoomed in to this scale and closer, every feature is drawn (and can be clicked)"))
-        self.set_below(below)
-        for signal in (self.mode.currentIndexChanged, self.until.currentIndexChanged):
-            signal.connect(lambda *_: self._sync())
-            signal.connect(lambda *_: on_change())
-        layout.addWidget(self.mode)
-        layout.addWidget(self.until)
+        layout.setSpacing(4)
+        self.choice = QComboBox()
+        merged = tr("Keeps the layer visible, lighter: the features of one style are joined into one "
+                    "shape. Best when the overall shape is worth seeing zoomed out (building blocks, "
+                    "land-use patches) and the fills are plain. Far less to load; no inner outlines and "
+                    "no click on a single feature there")
+        if merge_note:
+            merged = tr("A picture suits it better than merging: {}").format(merge_note)
+        image = tr("Keeps the layer visible, lighter: QGIS draws it as a picture, exactly the QGIS look. "
+                   "Best when the overall shape is worth seeing zoomed out but the style is too rich "
+                   "to merge. Not free: picture tiles are added to the export for each zoom level, "
+                   "nothing can be clicked there, and it looks soft between zoom levels")
+        hidden = tr("Not shown, and nothing of it is loaded or exported for those scales. Best when "
+                    "there is nothing to see anyway: thousands of features that are specks or a solid "
+                    "blot zoomed out. The map is cleaner and the layers that do read stay legible")
+        two = self.high - self.low >= 2  # (two steps need two scales)
+        for key, name, tip in (
+                (("show", "full"), tr("Shown in full"),
+                 tr("Nothing is simplified: every feature is loaded and drawn one by one at every scale "
+                    "(the heaviest)")),
+                (("hide", "full"), tr("Hidden"), hidden),
+                (("show", "merged"), tr("Merged together"), merged),
+                (("show", "image"), tr("As a picture"), image),
+                (("hide", "merged"), tr("Hidden, then merged together"), hidden + ". " + merged),
+                (("hide", "image"), tr("Hidden, then as a picture"), hidden + ". " + image)):
+            if key[1] not in modes or (key[0] == "hide" and key[1] != "full" and not two):
+                continue
+            self.choice.addItem(name, "|".join(key))  # (a text: findData does not match tuples)
+            self.choice.setItemData(self.choice.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
+        self.until, self.then = QComboBox(), QComboBox()
+        self._scales = {}
+        for combo in (self.until, self.then):
+            for value in range(self.low + 1, self.high + 1):
+                self._scales[value] = scale_text(zoom_load.scale_for_zoom(factor, value))
+                combo.addItem(tr("until {}").format(self._scales[value]), value)
+                combo.setItemData(combo.count() - 1, tr("Zoom level {}").format(value), Qt.ItemDataRole.ToolTipRole)
+        self.rest = QLabel(tr("then in full"))
+        self.rest.setStyleSheet(f"color:{GREY}")
+        self.rest.setToolTip(tr("Zoomed in closer than that, every feature is drawn (and can be clicked)"))
+        self.until.setToolTip(tr("Until the visitor zooms in to this scale"))
+        self.then.setToolTip(tr("Zoomed in to this scale and closer, every feature is drawn (and can be clicked)"))
+        for combo in (self.choice, self.until, self.then):
+            layout.addWidget(combo)
+            combo.currentIndexChanged.connect(lambda *_: self._edited())
+        layout.addWidget(self.rest)
+        layout.addStretch(1)
         self._sync()
 
-    def set_below(self, below) -> None:
-        last = self.until.itemData(self.until.count() - 1)
-        first = self.until.itemData(0)
-        self.until.setCurrentIndex(max(0, self.until.findData(max(first, min(last, int(below or last))))))
+    def _key(self):
+        return tuple(str(self.choice.currentData() or "show|full").split("|"))
 
-    def _sync(self):
-        self.until.setVisible(self.mode.currentData() != "full")
+    def _sync(self) -> None:
+        hide, mode = self._key()
+        two = hide == "hide" and mode != "full"
+        # Two steps: each scale says which step it ends ("hidden until …", "a picture until …").
+        first, second = self._texts(two, mode)
+        for combo, text in ((self.until, first), (self.then, second)):
+            for index in range(combo.count()):
+                combo.setItemText(index, text.format(self._scales[combo.itemData(index)]))
+        self.until.setVisible(hide == "hide" or mode != "full")
+        self.then.setVisible(two)
+        self.rest.setVisible(hide == "hide" or mode != "full")
+
+    @staticmethod
+    def _texts(two: bool, mode: str):
+        if not two:
+            return tr("until {}"), tr("until {}")
+        return tr("hidden until {}"), (tr("merged until {}") if mode == "merged" else tr("a picture until {}"))
+
+    def _edited(self) -> None:
+        if self._setting:
+            return
+        self._setting = True
+        if self._key()[0] == "hide" and self._key()[1] != "full":  # the second scale is closer in
+            first = min(int(self.until.currentData()), self.high - 1)
+            self.until.setCurrentIndex(self.until.findData(first))
+            if int(self.then.currentData()) <= first:
+                self.then.setCurrentIndex(self.then.findData(first + 1))
+        self._sync()
+        self._setting = False
+        self._on_change()
+
+    def set_value(self, start: int, mode, hint=None) -> None:
+        """Appears from zoom ``start``, drawn ``mode`` = (mode, below zoom).
+        ``hint``: the scale offered first when one is chosen later."""
+        kind, below = normal_mode(start, mode)
+        hide = "hide" if int(start) > self.low else "show"
+        self._setting = True
+        index = self.choice.findData(f"{hide}|{kind}")
+        if index < 0:  # (a mode this layer cannot have: as close as it gets)
+            index = max(0, self.choice.findData(f"{hide}|full"))
+        self.choice.setCurrentIndex(index)
+        clamp = lambda zoom: max(self.low + 1, min(self.high, int(zoom)))  # noqa: E731
+        first = start if hide == "hide" else (below or hint or self.high)
+        self.until.setCurrentIndex(self.until.findData(clamp(first)))
+        self.then.setCurrentIndex(self.then.findData(clamp(below or clamp(first) + 1)))
+        self._sync()
+        self._setting = False
 
     def value(self):
-        """(mode, below zoom or None)."""
-        mode = self.mode.currentData()
-        return (mode, int(self.until.currentData())) if mode != "full" else ("full", None)
+        """(appears from zoom, (mode, below zoom or None))."""
+        hide, mode = self._key()
+        first = int(self.until.currentData())
+        if hide == "hide":
+            return first, ((mode, int(self.then.currentData())) if mode != "full" else ("full", None))
+        return self.low, ((mode, first) if mode != "full" else ("full", None))
+
+    def scale_width(self, text: str = "") -> int:
+        """Room for a scale box with its longest text."""
+        longest = max(len(scale) for scale in self._scales.values())
+        return self.fontMetrics().horizontalAdvance((text or tr("a picture until {}")).format("0" * longest)) + 36
+
+    def width_needed(self) -> int:
+        return (self.choice.sizeHint().width() + self.scale_width(tr("hidden until {}")) + self.scale_width() + self.rest.sizeHint().width() + 36)
 
 
 class LoadBars(QWidget):
@@ -335,12 +425,12 @@ class ZoomLoadDialog(QDialog):
         self.back.setToolTip(tr("Back to the simple question (what is set here is kept)"))
         self.back.clicked.connect(lambda: self.show_layers(False))
         top.addWidget(self.back)
-        top.addWidget(_title(tr("When does each layer appear as the visitor zooms in?")), 1)
+        top.addWidget(_title(tr("What is each layer while the visitor is zoomed out?")), 1)
         layout.addLayout(top)
         intro = QLabel(tr(
             "When a visitor sees the whole area, thousands of tiny things are loaded but cannot be told "
-            "apart. Let them appear as the visitor zooms in, or draw the layer lighter until then. Zoomed "
-            "in, everything is always shown."))
+            "apart. Hide such a layer, or draw it lighter, until the visitor zooms in to a scale. Zoomed "
+            "in closer than that, every feature is always shown."))
         intro.setWordWrap(True)
         layout.addWidget(intro)
         speed_row = QHBoxLayout()
@@ -374,16 +464,18 @@ class ZoomLoadDialog(QDialog):
         self.bars = LoadBars()
         layout.addWidget(self.bars)
         self.table = QTableWidget(len(self.loads), COLUMNS)
-        self.table.setHorizontalHeaderLabels([tr("Layer"), tr("Why"), tr("Appears"),
-                                              tr("Drawn when zoomed out"), tr("Its labels appear")])
+        self.table.setHorizontalHeaderLabels([tr("Layer"), tr("Why"), tr("When zoomed out, it is"),
+                                              tr("Its labels appear")])
         self.table.horizontalHeaderItem(COL_WHY).setToolTip(tr(
             "Slow: zoomed out, the layer puts more on the screen at once than is worth loading and drawing"))
-        self.table.horizontalHeaderItem(COL_FROM).setToolTip(tr(
-            "Hidden while the map shows more than this scale; shown once the visitor zooms in to it or closer"))
-        self.table.horizontalHeaderItem(COL_MODE).setToolTip(tr(
-            "Keeps a heavy layer visible when zoomed out, drawn lighter until a scale: merged (the "
-            "features of one style joined) or as a picture drawn by QGIS. Zoomed in to that scale and "
-            "closer, every feature is drawn"))
+        self.table.horizontalHeaderItem(COL_OUT).setToolTip(tr(
+            "What the layer is while the visitor sees a large area: shown in full, hidden, or kept "
+            "visible but drawn lighter (merged, or as a picture drawn by QGIS), until the visitor zooms "
+            "in to the scale. Zoomed in closer than that, every feature is drawn.\n\n"
+            "Hidden: when the features are specks at that scale, so the visitor loses nothing.\n"
+            "Merged together / As a picture: when the layer is heavy but its overall shape is worth "
+            "seeing zoomed out. A picture is light for the visitor but not free: it adds image tiles to "
+            "the export, cannot be clicked, and looks soft between zoom levels"))
         self.table.horizontalHeaderItem(COL_LABELS).setToolTip(tr(
             "Only the labels are hidden while the map shows more than this scale; the layer itself is "
             "still drawn there"))
@@ -444,11 +536,11 @@ class ZoomLoadDialog(QDialog):
             labels = None
             if load.labels and load.label_share > 0:
                 labels = load.suggested_labels_from if load.suggested_labels_from is not None else load.labels_from
-            state[load.layer_id] = (start, mode, labels)
+            state[load.layer_id] = (start, normal_mode(start, mode), labels)
         return state
 
     def _current_state(self):
-        return {load.layer_id: (load.shown_from, (load.zoomed_out, load.zoomed_out_below),
+        return {load.layer_id: (load.shown_from, normal_mode(load.shown_from, (load.zoomed_out, load.zoomed_out_below)),
                                 load.labels_from if load.labels and load.label_share > 0 else None)
                 for load in self.loads}
 
@@ -459,7 +551,7 @@ class ZoomLoadDialog(QDialog):
         self.picks = {}
         state = self._suggested_state()
         for row, load in enumerate(self.loads):
-            for column in (COL_WHY, COL_FROM, COL_MODE, COL_LABELS):
+            for column in (COL_WHY, COL_OUT, COL_LABELS):
                 self.table.removeCellWidget(row, column)
             item = QTableWidgetItem(short_name(load.name))
             item.setToolTip(load.name)
@@ -479,15 +571,10 @@ class ZoomLoadDialog(QDialog):
             start, (mode, below), labels = state[load.layer_id]
             picks = {}
             if load.draws_features:
-                picks["features"] = _ScalePick(start, low, high, self.factor, tr("always"), load.suggested_from)
-                picks["mode"] = _ModePick(load.modes(), mode, below or load.suggested_from or high, low, high, self.factor, self._changed)
-                if load.kind == "polygon" and load.merge_note:
-                    note = tr("A picture suits it better than merging: {}").format(load.merge_note)
-                    index = picks["mode"].mode.findData("merged")
-                    if index >= 0:
-                        picks["mode"].mode.setItemData(index, note, Qt.ItemDataRole.ToolTipRole)
-                self.table.setCellWidget(row, COL_FROM, self._cell(picks["features"]))
-                self.table.setCellWidget(row, COL_MODE, picks["mode"])
+                picks["out"] = _OutPick(load.modes(), low, high, self.factor, self._changed,
+                                        load.merge_note if load.kind == "polygon" else "")
+                picks["out"].set_value(start, (mode, below), load.suggested_from)
+                self.table.setCellWidget(row, COL_OUT, picks["out"])
             if labels is not None:
                 picks["labels"] = _ScalePick(labels, low, high, self.factor, tr("with the layer"),
                                              load.suggested_labels_from)
@@ -497,20 +584,23 @@ class ZoomLoadDialog(QDialog):
                 none.setStyleSheet("color:#999")
                 none.setContentsMargins(8, 0, 8, 0)
                 self.table.setCellWidget(row, COL_LABELS, none)
-            for name in ("features", "labels"):
-                if name in picks:
-                    picks[name].currentIndexChanged.connect(lambda *_: self._changed())
+            if "labels" in picks:
+                picks["labels"].currentIndexChanged.connect(lambda *_: self._changed())
             self.picks[load.layer_id] = picks
         self._updating = False
+        outs = [pick["out"] for pick in self.picks.values() if "out" in pick]
+        for out in outs:  # (the same boxes in every row, whatever each layer offers)
+            out.choice.setFixedWidth(max(o.choice.sizeHint().width() for o in outs))
+            out.until.setFixedWidth(out.scale_width(tr("hidden until {}")))
+            out.then.setFixedWidth(out.scale_width())
         self.table.resizeColumnsToContents()
         self.table.resizeRowsToContents()
         header = self.table.horizontalHeader()
-        for column in (COL_WHY, COL_FROM, COL_MODE, COL_LABELS):
+        for column in (COL_WHY, COL_OUT, COL_LABELS):
             widths = [self.table.cellWidget(row, column).sizeHint().width() + 12
                       for row in range(self.table.rowCount()) if self.table.cellWidget(row, column) is not None]
-            if column == COL_MODE:  # (room for "until …" when a layer is set to merged later)
-                widths = [pick["mode"].mode.sizeHint().width() + pick["mode"].until.sizeHint().width() + 28
-                          for pick in self.picks.values() if "mode" in pick]
+            if column == COL_OUT:  # (room for the scales of a choice made later)
+                widths = [pick["out"].width_needed() for pick in self.picks.values() if "out" in pick]
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
             header.resizeSection(column, max(widths + [header.sectionSize(column)]))
         self._filter_rows(self.find.text())
@@ -534,12 +624,8 @@ class ZoomLoadDialog(QDialog):
         for load in self.loads:
             picks = self.picks.get(load.layer_id, {})
             start, (mode, below), labels = state[load.layer_id]
-            if "features" in picks:
-                picks["features"].set_zoom(start)
-            if "mode" in picks:
-                picks["mode"].mode.setCurrentIndex(max(0, picks["mode"].mode.findData(mode)))
-                if below:
-                    picks["mode"].set_below(below)
+            if "out" in picks:
+                picks["out"].set_value(start, (mode, below), load.suggested_from)
             if "labels" in picks and labels is not None:
                 picks["labels"].set_zoom(labels)
         self._updating = False
@@ -550,8 +636,8 @@ class ZoomLoadDialog(QDialog):
         state = {}
         for load in self.loads:
             picks = self.picks.get(load.layer_id, {})
-            start = picks["features"].zoom() if "features" in picks else load.shown_from
-            mode = picks["mode"].value() if "mode" in picks else (load.zoomed_out, load.zoomed_out_below)
+            start, mode = picks["out"].value() if "out" in picks else (
+                load.shown_from, normal_mode(load.shown_from, (load.zoomed_out, load.zoomed_out_below)))
             labels = picks["labels"].zoom() if "labels" in picks else None
             state[load.layer_id] = (start, mode, labels)
         return state
@@ -640,7 +726,7 @@ class ZoomLoadDialog(QDialog):
             (start, mode, labels), (now_start, now_mode, now_labels) = state[load.layer_id], current[load.layer_id]
             parts = []
             if start != now_start:
-                parts.append(tr("always shown") if start <= self.zooms[0] else tr("appears when zoomed in to {}").format(
+                parts.append(tr("always shown") if start <= self.zooms[0] else tr("hidden until zoomed in to {}").format(
                     scale_text(zoom_load.scale_for_zoom(self.factor, start))))
             if mode != now_mode:
                 if mode[0] == "full":
@@ -716,8 +802,9 @@ class ZoomLoadDialog(QDialog):
             picks = self.picks.get(load.layer_id, {})
             features = labels = None
             start = load.shown_from
-            if "features" in picks and picks["features"].zoom() != load.shown_from:
-                features, start = picks["features"].scale(), picks["features"].zoom()
+            if "out" in picks and picks["out"].value()[0] != load.shown_from:
+                start = picks["out"].value()[0]
+                features = 0.0 if start <= self.zooms[0] else zoom_load.scale_for_zoom(self.factor, start)
             if "labels" in picks:
                 zoom = picks["labels"].zoom()
                 with_layer, was_with = zoom <= start, load.labels_from <= load.shown_from
@@ -735,9 +822,13 @@ class ZoomLoadDialog(QDialog):
         when zoomed out differs from now."""
         result = {}
         for load in self.loads:
-            pick = self.picks.get(load.layer_id, {}).get("mode")
-            if pick is not None and pick.value() != (load.zoomed_out, load.zoomed_out_below):
-                result[load.layer_id] = pick.value()
+            pick = self.picks.get(load.layer_id, {}).get("out")
+            if pick is None:
+                continue
+            mode = pick.value()[1]
+            # (Compared as it works: a mode that draws nothing now is not "changed" by leaving it.)
+            if mode != normal_mode(load.shown_from, (load.zoomed_out, load.zoomed_out_below)):
+                result[load.layer_id] = mode
         return result
 
 

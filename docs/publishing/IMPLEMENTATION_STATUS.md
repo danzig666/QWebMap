@@ -2590,3 +2590,11 @@ Reimplemented, no code copied.
 * Tests: tests/integration/test_publish_scale_limits.py (answers, merged until a scale,
   `test_export_makes_a_slow_map_fast_in_one_click`, `test_the_question_before_an_export`),
   tests/integration/test_publish_dialog_layers.py.
+
+## 4.65.1 — one choice per layer
+
+* `zoom_load_dialog._OutPick` replaces the Appears and mode columns: one choice (shown in full,
+  hidden, merged, picture, hidden then merged/picture) with an "until" scale and, for two steps, a
+  closer "then until" scale; `value()` is (appears from zoom, (mode, below)). `normal_mode` treats a
+  lighter drawing that ends where the layer only appears as every feature, so leaving such a layer
+  alone changes nothing. `picks[layer]` holds "out" and "labels".

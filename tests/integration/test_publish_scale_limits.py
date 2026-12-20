@@ -236,7 +236,7 @@ def test_zoomed_out_load_suggests_feature_and_label_zooms(plugin, tmp_path):
         window = ZoomLoadDialog(None, loads, factor, (8, 18))
         assert window.speed.value() == zoom_load.BALANCED
         window.speed.setValue(len(zoom_load.SPEEDS) - 1)
-        assert window.picks[dense.id()]["features"].zoom() == suggested[-1][0]
+        assert window.picks[dense.id()]["out"].value()[0] == suggested[-1][0]
         assert int(QgsSettings().value(SPEED_KEY)) == len(zoom_load.SPEEDS) - 1
     finally:
         QgsSettings().remove(SPEED_KEY)
@@ -249,7 +249,7 @@ def test_zoomed_out_load_dialog_applies_the_checked_limits(plugin, monkeypatch, 
     parcels = _parcels(str(tmp_path / "parcels.gpkg"))
     project.addMapLayer(parcels)
     from q2vt_plugin.src.gui.publish_dialog import PublishDialog  # pylint: disable=import-error
-    from q2vt_plugin.src.gui.zoom_load_dialog import ZoomLoadDialog, _ScalePick  # pylint: disable=import-error
+    from q2vt_plugin.src.gui.zoom_load_dialog import ZoomLoadDialog, _OutPick  # pylint: disable=import-error
     from q2vt_plugin.src.publishing import zoom_load  # pylint: disable=import-error
     dialog = PublishDialog(iface=None)
     dialog.profile.view.extent = [EXTENT.xMinimum(), EXTENT.yMinimum(), EXTENT.xMaximum(), EXTENT.yMaximum()]
@@ -270,8 +270,9 @@ def test_zoomed_out_load_dialog_applies_the_checked_limits(plugin, monkeypatch, 
         assert isinstance(window, ZoomLoadDialog)
         assert "(zoom level 11, all layers together)" in window.summary.text()
         picks = window.picks[parcels.id()]
-        assert isinstance(picks["features"], _ScalePick) and picks["features"].zoom() == 13
-        assert "1:" in picks["features"].currentText() and "suggested" in picks["features"].currentText()
+        assert isinstance(picks["out"], _OutPick) and picks["out"].value() == (13, ("full", None))
+        assert picks["out"].choice.currentText() == "Hidden" and picks["out"].until.currentText().startswith("until 1:")
+        assert not picks["out"].until.isHidden() and picks["out"].then.isHidden()
         picks["labels"].set_zoom(16)          # the user moves the labels one zoom further
         assert window.preset == "custom" and not window.answer_cards["custom"].isHidden()
         return True
@@ -289,7 +290,9 @@ def test_zoomed_out_load_dialog_applies_the_checked_limits(plugin, monkeypatch, 
     window = ZoomLoadDialog(None, [load], 1.1e8, (11, 16))
     assert window.preset == zoom_load.BALANCED and window.answer_cards["custom"].isHidden()
     assert window.apply_button.isEnabled()
-    window.picks[parcels.id()]["features"].set_zoom(11)
+    out = window.picks[parcels.id()]["out"]
+    out.choice.setCurrentIndex(out.choice.findText("Shown in full"))
+    assert out.until.isHidden() and window.preset == "custom"
     assert window.chosen() == {parcels.id(): (None, zoom_load.scale_for_zoom(1.1e8, 15))}
     # The answers of the first page: nothing, the suggestion, the fastest.
     window.set_answer("as-is")
@@ -515,7 +518,7 @@ def test_zoomed_out_load_dialog_applies_the_drawing_mode(plugin, monkeypatch, tm
     parcels = _parcels(str(tmp_path / "parcels.gpkg"))
     project.addMapLayer(parcels)
     from q2vt_plugin.src.gui.publish_dialog import COL_ZOOMED, PublishDialog  # pylint: disable=import-error
-    from q2vt_plugin.src.gui.zoom_load_dialog import ZoomLoadDialog, _ModePick  # pylint: disable=import-error
+    from q2vt_plugin.src.gui.zoom_load_dialog import ZoomLoadDialog, _OutPick  # pylint: disable=import-error
     from q2vt_plugin.src.publishing import zoom_load  # pylint: disable=import-error
     dialog = PublishDialog(iface=None)
     dialog.profile.view.extent = [EXTENT.xMinimum(), EXTENT.yMinimum(), EXTENT.xMaximum(), EXTENT.yMaximum()]
@@ -526,12 +529,15 @@ def test_zoomed_out_load_dialog_applies_the_drawing_mode(plugin, monkeypatch, tm
     monkeypatch.setattr(zoom_load, "analyse", lambda *a: ([load], 1.1e8))
 
     def accept(window):
-        pick = window.picks[parcels.id()]["mode"]
-        assert isinstance(pick, _ModePick) and not pick.until.isHidden()
-        assert pick.value() == ("merged", 12) and "until 1:" in pick.until.currentText()
+        pick = window.picks[parcels.id()]["out"]
+        # (The map starts further out than the layer: hidden until its first zoom, then merged.)
+        assert isinstance(pick, _OutPick) and not pick.until.isHidden() and not pick.then.isHidden()
+        assert pick.value() == (10, ("merged", 12)) and "merged together" in pick.choice.currentText()
+        assert pick.until.currentText().startswith("hidden until 1:") and pick.then.currentText().startswith("merged until 1:")
+        assert not pick.rest.isHidden()
         assert "As set here" in window.summary.text()
         assert "merged until 1:" in window.changes_label.text()
-        pick.set_below(13)
+        pick.then.setCurrentIndex(pick.then.findData(13))
         return True
 
     assert dialog.analyse_zoom_load(accept)
@@ -543,13 +549,24 @@ def test_zoomed_out_load_dialog_applies_the_drawing_mode(plugin, monkeypatch, tm
     window = ZoomLoadDialog(None, [load], 1.1e8, (10, 18))
     assert window.chosen_modes() == {parcels.id(): ("merged", 12)}
     window.set_answer("as-is")
-    assert window.chosen_modes() == {} and window.picks[parcels.id()]["mode"].until.isHidden()
+    pick = window.picks[parcels.id()]["out"]
+    assert window.chosen_modes() == {} and pick.until.isHidden() and pick.choice.currentText() == "Shown in full"
+    # Two steps: hidden, then merged; the second scale is always the closer one.
+    pick.choice.setCurrentIndex(pick.choice.findText("Hidden, then merged together"))
+    pick.until.setCurrentIndex(pick.until.findData(14))
+    pick.then.setCurrentIndex(pick.then.findData(12))  # (not closer in than the first: moved)
+    assert not pick.then.isHidden() and pick.value() == (14, ("merged", 15))
+    pick.then.setCurrentIndex(pick.then.findData(17))
+    assert window.chosen() == {parcels.id(): (zoom_load.scale_for_zoom(1.1e8, 14), None)}
+    assert window.chosen_modes() == {parcels.id(): ("merged", 17)}
+    pick.choice.setCurrentIndex(pick.choice.findText("Hidden"))
+    assert pick.value() == (14, ("full", None)) and window.chosen_modes() == {}
     done = _heavy_load(parcels.id(), zoomed_out="merged", zoomed_out_below=12)
     zoom_load.resuggest([done], 18, zoom_load.BALANCED)
     window = ZoomLoadDialog(None, [done], 1.1e8, (10, 18))
-    pick = window.picks[parcels.id()]["mode"]
-    assert pick.value() == ("merged", 12) and window.chosen_modes() == {}
-    pick.mode.setCurrentIndex(0)
+    pick = window.picks[parcels.id()]["out"]
+    assert pick.value() == (10, ("merged", 12)) and window.chosen_modes() == {}
+    pick.choice.setCurrentIndex(pick.choice.findText("Shown in full"))
     assert window.chosen_modes() == {parcels.id(): ("full", None)}
     # The analysis reads the mode set in the layer list.
     from qgis.core import QgsRectangle
