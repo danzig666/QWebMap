@@ -148,6 +148,7 @@ from .fidelity import map_view
 from .fidelity import html_labels
 from .fidelity import materialize as mat
 from .materializer import pattern_anchor_kind
+from .rules_flattener import own_columns
 from .fidelity.materialize import Recipe
 
 def _polygonal(geometry):
@@ -2470,8 +2471,11 @@ class RulesExporter:
             if current_input is None:
                 return None
 
-        # Field mapping.
+        # Field mapping, with the source fields that the geometry step reads.
         field_mapping = self._build_field_mapping(grp, current_input)
+        borrowed = self._geometry_fields(grp, current_input, field_mapping)
+        field_mapping += borrowed
+        borrowed = [entry["name"] for entry in borrowed]
 
         self._check_cancel()
         field_mapping = list({tuple(sorted(d.items())): d for d in field_mapping}.values())
@@ -2544,9 +2548,11 @@ class RulesExporter:
             check = self._open(transformed, "check")
         anchors = [name for name in (mat.ANCHOR_X_FIELD, mat.ANCHOR_Y_FIELD)
                    if check.fields().indexFromName(name) >= 0]
-        if anchors:  # only needed to build the pieces' grids
-            transformed = self._run_alg_safe("deletecolumn", "native", INPUT=transformed,
-                                             COLUMN=anchors)
+        # Only needed to build the pieces' grids, or by the geometry expression.
+        spent = anchors + [name for name in borrowed if check.fields().indexFromName(name) >= 0]
+        if spent:
+            del check
+            transformed = self._run_alg_safe("deletecolumn", "native", INPUT=transformed, COLUMN=spent)
 
         self._check_cancel()
         # Random fill points stay one multipoint per polygon: vector tiles
@@ -2583,7 +2589,7 @@ class RulesExporter:
                 OUTPUT=output_path,
             )
         del cleaned
-        out = self._split_parts(transbase, grp.part_fields, grp.geometry_expression, geom_target)
+        out = self._split_parts(transbase, grp.part_fields, grp.geometry_expression, geom_target, borrowed)
         if grp.split_generated:
             out = self._label_lines_over_parts(out, by_order=True)
         return self._run_alg_safe("savefeatures", "native", INPUT=out, OUTPUT=output_path)
@@ -2593,7 +2599,8 @@ class RulesExporter:
     _OUTPUT_GEOMETRY_TYPES = {0: Qgis.GeometryType.Polygon, 1: Qgis.GeometryType.Line,
                               2: Qgis.GeometryType.Point}
 
-    def _split_parts(self, source: str, part_fields, generator: str, output_geometry: int) -> str:
+    def _split_parts(self, source: str, part_fields, generator: str, output_geometry: int,
+                     dropped=()) -> str:
         """Worker: the geometry ``generator`` gives each feature of
         ``source``, one feature per part, with ``part_fields`` evaluated on
         every part as QGIS evaluates a generator's sub-symbol
@@ -2602,13 +2609,14 @@ class RulesExporter:
         (from 1) of @geometry_part_count, $currentfeature the source feature
         (a vertex's distance along the line, ``distance_to_vertex(geometry(
         $currentfeature), @geometry_part_num - 1)``). Parts of another
-        geometry type than ``output_geometry`` are left out."""
+        geometry type than ``output_geometry`` are left out, and so are the
+        fields ``dropped``."""
         from qgis.core import (QgsExpressionContextScope, QgsFeature, QgsField, QgsFields,  # pylint: disable=import-outside-toplevel
                                QgsVectorFileWriter, QgsWkbTypes)
         self._check_cancel()
         layer = self._open(source, "parts_src")
         fields = QgsFields()
-        names = {name for _, _, name in part_fields}
+        names = {name for _, _, name in part_fields} | set(dropped)
         for field in layer.fields():
             if field.name().lower() not in ("fid", "ogc_fid") and field.name() not in names:
                 fields.append(field)
@@ -3914,6 +3922,37 @@ class RulesExporter:
             fields[index] = (field_type, QgsExpression.quotedColumnRef(name), name)
             changed = True
         return current_input, (dataclasses.replace(grp, expression_fields=fields) if changed else grp)
+
+    # An expression reading its feature's values by name (its fields cannot
+    # be listed): any use of the feature but geometry(@feature).
+    _WHOLE_FEATURE = re.compile(
+        r"(?<!\w)(?:attributes?|represent_attributes|is_attribute_valid|eval|eval_template)\s*\(|"
+        r"(?<!geometry\()(?:@feature\b|\$currentfeature\b|@parent\b)", re.IGNORECASE)
+
+    def _geometry_fields(self, grp: _RuleGroupSnapshot, source: str,
+                         mapping: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Worker: mapping entries of the source fields that the geometry
+        expression (or a value computed on its parts) reads and that
+        ``mapping`` leaves out: without them "v" was NULL in ``translate(
+        @geometry, "v", 60)``, and the labels were lost. Dropped again after
+        the geometry step."""
+        expressions = [text for text in (grp.geometry_expression, *(expr for _, expr, _ in grp.part_fields))
+                       if text and text.strip() not in ("@geometry", "$geometry")]
+        if not expressions:
+            return []
+        columns, whole = set(), False
+        for text in expressions:
+            parsed = QgsExpression(text)  # (owns the nodes walked)
+            columns |= {name.lower() for name in own_columns(parsed.rootNode())}
+            whole = whole or "#!allattributes!#" in columns or bool(self._WHOLE_FEATURE.search(text))
+        if not columns and not whole:
+            return []
+        taken = {entry["name"].lower() for entry in mapping}
+        return [{"type": enum_int(field.type(), 10), "name": field.name(),
+                 "expression": QgsExpression.quotedColumnRef(field.name())}
+                for field in self._open(source, "fields").fields()
+                if (whole or field.name().lower() in columns) and field.name().lower() not in taken
+                and "ogc_fid" not in field.name().lower()]
 
     def _build_field_mapping(
         self, grp: _RuleGroupSnapshot, current_input: str
