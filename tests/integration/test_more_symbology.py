@@ -745,6 +745,22 @@ def test_data_defined_trims_of_simple_lines_match_qgis(plugin, tmp_path, unit, e
     assert difference < 0.05
 
 
+def test_a_trim_only_from_the_data_matches_qgis(plugin, tmp_path):
+    """Data-defined trims over static ones of 0 (the usual setting): the
+    line was not trimmed at all."""
+    from qgis.core import QgsLineSymbol, QgsProperty, QgsSimpleLineSymbolLayer, QgsSymbolLayer
+    layer = _layer("LineString", ["LINESTRING(-100 0, 0 0, 0 100)", "LINESTRING(-100 -60, 100 -60)"],
+                   str(tmp_path / "onlytrim.gpkg"))
+    line = QgsSimpleLineSymbolLayer(QColor("black"), 2)
+    line.setTrimDistanceStartUnit(Qgis.RenderUnit.MapUnits)
+    line.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyTrimStart,
+                                QgsProperty.fromExpression("30 + \"id\" * 40"))
+    layer.setRenderer(QgsSingleSymbolRenderer(QgsLineSymbol([line])))
+    difference, _, rules, _ = _render_compare(layer, tmp_path)
+    assert any(rule.recipe is not None and rule.recipe.kind == "line_trim" for rule in rules)
+    assert difference < 0.05
+
+
 @pytest.mark.parametrize("expression", [
     "array(\"id\" * 20, 10)",                        # an array
     "if(\"id\" = 0, '15,-25', NULL)",               # a text; NULL: the static offset

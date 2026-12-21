@@ -368,7 +368,9 @@ class SymbolMaterializer:
                 return large
         if kind == "FontMarker":
             return self._glyph_marker(flat_rule, layer)
-        if kind == "SimpleLine" and (layer.trimDistanceStart() or layer.trimDistanceEnd()):
+        if kind == "SimpleLine" and (layer.trimDistanceStart() or layer.trimDistanceEnd() or any(
+                layer.dataDefinedProperties().isActive(key) for key in (
+                    QgsSymbolLayer.Property.PropertyTrimStart, QgsSymbolLayer.Property.PropertyTrimEnd))):
             trimmed = self._trim_line(flat_rule, layer)
             if trimmed is not None:
                 return trimmed
