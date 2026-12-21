@@ -3603,3 +3603,41 @@ def test_filled_line_keeps_the_symbol_opacity_and_offset(plugin, tmp_path):
         assert line.dataDefinedProperties().isActive(QgsSymbolLayer.Property.PropertyStrokeWidth)
         # The fill's data-defined colour colours the line.
         assert line.dataDefinedProperties().isActive(QgsSymbolLayer.Property.PropertyStrokeColor)
+
+
+@pytest.mark.parametrize("kind, wkt, unit, static", [
+    ("LineString", "LINESTRING(-100 -60, 100 40)", Qgis.RenderUnit.MapUnits, 5),
+    ("LineString", "LINESTRING(-100 -60, 0 0, 10 5, -5 10, 100 40)", Qgis.RenderUnit.Millimeters, 2),
+    ("Polygon", "POLYGON((-90 -90, 90 -90, 90 90, -90 90, -90 -90))", Qgis.RenderUnit.MapUnits, 5),
+    ("Polygon", "POLYGON((-90 -90, 90 -90, 90 90, -90 90, -90 -90))", Qgis.RenderUnit.Millimeters, 0),
+])
+def test_data_defined_line_offset_replaces_the_static_one(plugin, tmp_path, kind, wkt, unit, static):
+    """The browser offsets by each feature's value (line-offset): the
+    exported line was already moved by the static offset, so it was drawn
+    at the sum of both; polygon rings were not turned (interior on the
+    right), an inward offset went outwards on some."""
+    from qgis.core import QgsProperty, QgsSymbolLayer
+    layer = _layer(kind, [wkt], str(tmp_path / "src.gpkg"))
+    line = QgsSimpleLineSymbolLayer(QColor("red"), 0.5)
+    line.setOffset(static)
+    line.setOffsetUnit(unit)
+    line.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyOffset,
+                                QgsProperty.fromExpression("\"id\" + 20"))
+    layer.setRenderer(QgsSingleSymbolRenderer(
+        QgsLineSymbol([line]) if kind == "LineString" else QgsFillSymbol([line])))
+    outputs, rules, _ = _export_zooms(plugin, layer, tmp_path, 14, 16, EXTENT)
+    source = QgsGeometry.fromWkt(wkt)
+    edge = source if kind == "LineString" else QgsGeometry(source.constGet().boundary())
+    assert outputs
+    for out, rule in zip(outputs, rules):
+        assert rule.rule.symbol().symbolLayer(0).dataDefinedProperties().isActive(
+            QgsSymbolLayer.Property.PropertyOffset)
+        for feature in out.getFeatures():
+            geometry = feature.geometry()
+            if out.geometryType() == Qgis.GeometryType.Polygon:
+                geometry = QgsGeometry(geometry.constGet().boundary())
+            assert geometry.hausdorffDistance(edge) < 0.5, geometry.asWkt(0)
+            if kind == "Polygon":  # clockwise: MapLibre's positive offset is on the right
+                ring = geometry.asMultiPolyline()[0] if geometry.isMultipart() else geometry.asPolyline()
+                area = sum(p.x() * q.y() - q.x() * p.y() for p, q in zip(ring, ring[1:]))
+                assert area < 0

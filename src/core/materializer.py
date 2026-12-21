@@ -103,6 +103,12 @@ def inherit_opacity(parent, symbol):
     return symbol
 
 
+def _dd_offset(layer) -> bool:
+    """Whether a simple line's offset is data-defined."""
+    return layer.layerType() == "SimpleLine" and \
+        layer.dataDefinedProperties().isActive(QgsSymbolLayer.Property.PropertyOffset)
+
+
 def _flag_names(flags) -> set:
     try:
         value = int(flags)
@@ -378,16 +384,19 @@ class SymbolMaterializer:
                 dashes = self._dash_segments(flat_rule, layer)
             if dashes is not None:
                 return dashes
+            # A data-defined offset replaces the static one: the style's
+            # line-offset reads it (moved by the static one here, the line
+            # was offset twice).
             if flat_rule.get_attr("g") == 1 and abs(layer.offset()) > 1e-9 \
-                    and self._offset_in_map_units(layer) is not None:
+                    and not _dd_offset(layer) and self._offset_in_map_units(layer) is not None:
                 return self._offset_line(flat_rule, layer)
             if flat_rule.get_attr("g") == 1 and abs(layer.offset()) > 1e-9 \
-                    and _to_mm(layer.offset(), layer.offsetUnit()) is not None:
+                    and not _dd_offset(layer) and _to_mm(layer.offset(), layer.offsetUnit()) is not None:
                 offsets = self._screen_offset_line(flat_rule, layer)
                 if offsets is not None:
                     return offsets
         if kind in ("SimpleLine", "MarkerLine", "HashLine") and flat_rule.get_attr("g") == 2 \
-                and (abs(layer.offset()) > 1e-9 or _ring_filter(layer)):
+                and (abs(layer.offset()) > 1e-9 or _ring_filter(layer) or _dd_offset(layer)):
             outline = self._polygon_outline_offset(flat_rule, layer)
             if outline is not None:
                 return outline
@@ -986,7 +995,9 @@ class SymbolMaterializer:
         rule = flat_rule.derive()
         clone = rule.rule.symbol().symbolLayer(0)
         params = [("ring_filter", _ring_filter(layer)), ("crs", crs)]
-        if abs(layer.offset()) <= 1e-9:
+        if _dd_offset(layer):  # each feature's, by the browser
+            params.append(("rhr", True))
+        elif abs(layer.offset()) <= 1e-9:
             clone.setOffset(0.0)
         elif normalize_unit(layer.offsetUnit()) == "map":
             params.append(("offset", float(layer.offset())))
