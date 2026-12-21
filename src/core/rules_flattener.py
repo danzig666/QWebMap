@@ -264,12 +264,18 @@ class RulesFlattener:
             first = self.features_from.get(rule.layer.id())
             if first is None or rule.get_attr("t") != 0 or rule.get_attr("o") >= first:
                 continue
-            if rule.get_attr("i") < first:  # drawn only zoomed out: images alone
+            shown = rule.visibility or ZoomInterval(float(rule.get_attr("o")), None)
+            # The tiles may end before that zoom (a lower Maximum tile zoom,
+            # tiles capped at the data's detail): the web map enlarges the
+            # last ones, so the features come from there, shown from ``first``.
+            enlarged = rule.get_attr("i") >= self.max_zoom and (
+                shown.max_zoom is None or shown.max_zoom > first + 1e-9)
+            if rule.get_attr("i") < first and not enlarged:  # drawn only zoomed out: images alone
                 self.flattened_rules.remove(rule)
                 continue
-            rule.set_attr("o", first)
-            if rule.visibility is not None and rule.visibility.min_zoom < first:
-                rule.visibility = ZoomInterval(float(first), rule.visibility.max_zoom)
+            rule.set_attr("o", min(first, rule.get_attr("i")))
+            if shown.min_zoom < first and (rule.visibility is not None or enlarged):
+                rule.visibility = ZoomInterval(float(first), shown.max_zoom)
 
     # Rule fields that change the exported geometry or which features are
     # exported: an outline shares its fill's dataset only where all agree.

@@ -1092,6 +1092,11 @@ class GDALTilesGenerator:
                 continue  # labels, points, lines: as they are
             low, high = self._layer_zoom_range(layer)
             last = min(high, below - 1)
+            top = self._get_global_max_zoom()
+            if below > top and high >= top:
+                # The web map enlarges the last tiles past ``below``: they keep
+                # every feature (popups, outlines), only the ones before are merged.
+                last = min(last, top - 1)
             if last >= low:
                 out[name] = (low, last, target == 1)
         return out

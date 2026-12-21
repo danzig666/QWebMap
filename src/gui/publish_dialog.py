@@ -260,6 +260,7 @@ class PublishDialog(QDialog):
             pass
         if self.is_simple_view():
             self.simple.refresh()
+        self._update_make_buttons()  # (the last published layer may have gone)
 
     def _profile_json(self):
         try:
@@ -897,8 +898,8 @@ class PublishDialog(QDialog):
             speed = int(QgsSettings().value(SPEED_KEY, zoom_load.BALANCED))
         except (TypeError, ValueError):
             speed = zoom_load.BALANCED
-        if speed != zoom_load.BALANCED:
-            zoom_load.resuggest(loads, int(profile.view.max_zoom), speed)
+        speed = max(0, min(len(zoom_load.SPEEDS) - 1, speed))
+        zoom_load.ensure_speed(loads, int(profile.view.max_zoom), speed)
         slow = [load for load in loads if load.suggested_from is not None
                 or load.suggested_labels_from is not None or load.mode_suggested()]
         if not slow:
@@ -1048,12 +1049,16 @@ class PublishDialog(QDialog):
             limits = chosen.get(item.data(0, LAYER_ROLE))
             if not limits:
                 continue
-            low, high, labels_low = self._item_scales(item)
+            low, high, labels_low = before = self._item_scales(item)
             new_low, new_labels = limits  # None: stays; 0: no limit
-            if new_low is not None and not (new_low and high and high >= new_low):
-                low = new_low
+            layer = self.project.mapLayer(item.data(0, LAYER_ROLE))
+            nearest = max(high, layer.maximumScale() if layer is not None and layer.hasScaleBasedVisibility() else 0)
+            if new_low is not None and not (new_low and nearest and nearest >= new_low):
+                low = new_low  # (never past its zoomed-in limit, here or in QGIS: shown nowhere)
             if new_labels is not None:
                 labels_low = new_labels
+            if (low, high, labels_low) == tuple(before):
+                continue
             self._set_item_scales(item, low, high, labels_low)
             changed += 1
         if changed:

@@ -655,3 +655,98 @@ def test_zoomed_out_load_samples_a_large_layer_in_one_pass(plugin, monkeypatch):
                                    project)
     assert load is not None and load.features == zoom_load.SAMPLE + 700
     assert 0 < load.tile_features[14] <= load.features
+
+
+def _window(loads, zooms=(10, 18)):
+    from q2vt_plugin.src.gui.zoom_load_dialog import ZoomLoadDialog  # pylint: disable=import-error
+    return ZoomLoadDialog(None, loads, 559082264.0, zooms)
+
+
+def test_limits_beyond_the_maps_last_tile_zoom_stay(plugin):
+    """A limit closer in than the last tile zoom is kept by "Leave it as it
+    is" and in rows nobody touched."""
+    load = _heavy_load(labels=True, labels_from=20, zoomed_out="image", zoomed_out_below=21)
+    load.shown_from = 19
+    window = _window([load])
+    window.set_answer("as-is")
+    assert window.chosen() == {} and window.chosen_modes() == {} and not window.apply_button.isEnabled()
+    assert window.state()["p"] == (19, ("image", 21), 20)
+    window.set_answer("custom")
+    assert window.chosen() == {} and window.chosen_modes() == {}
+
+
+def test_a_zoomed_in_limit_is_never_passed(plugin):
+    """An overview layer (hidden zoomed in beyond zoom 12) is not suggested
+    to appear only from there on: it would be shown nowhere."""
+    from publishing import zoom_load
+    load = _heavy_load(feature_px=1e-4, shown_to=12)  # 2 px only from zoom 15
+    zoom_load.resuggest([load], 18, zoom_load.BALANCED)
+    assert load.suggested_from is None
+    window = _window([load])
+    pick = window.picks["p"]["out"]
+    pick.choice.setCurrentIndex(pick.choice.findData("hide|full"))
+    pick.until.setCurrentIndex(pick.until.count() - 1)
+    assert pick.value()[0] <= 11
+
+
+def test_a_layers_zoomed_in_limit_counts_in_the_estimate(plugin, tmp_path):
+    from publishing import zoom_load
+    from publishing.models import LayerConfig
+    project = reset_project()
+    parcels = _parcels(str(tmp_path / "parcels.gpkg"))
+    parcels.setScaleBasedVisibility(True)
+    factor = zoom_load.zoom_scale_factor(project, EXTENT)
+    parcels.setMinimumScale(factor / 2 ** 11)
+    parcels.setMaximumScale(factor / 2 ** 13)
+    project.addMapLayer(parcels)
+    load = zoom_load.analyse_layer(parcels, LayerConfig(parcels.id()), EXTENT, (10, 16), factor, project)
+    assert (load.shown_from, load.own_from, load.shown_to) == (11, 11, 13)
+    assert load.tile_features[13] and not load.tile_features[14] and not load.tile_bytes[16]
+    # Its QGIS limit is the farthest it can be shown from: said so, not offered away.
+    window = _window([load], (10, 16))
+    pick = window.picks[parcels.id()]["out"]
+    assert "QGIS" in pick.choice.itemText(pick.choice.findData("show|full"))
+    assert pick.value() == (11, ("full", None)) and window.chosen() == {}
+
+
+def test_the_remembered_speed_sets_the_suggestions(plugin):
+    from qgis.core import QgsSettings
+    from q2vt_plugin.src.gui.zoom_load_dialog import SPEED_KEY  # pylint: disable=import-error
+    from publishing import zoom_load
+    load = _heavy_load(feature_px=1e-3)
+    zoom_load.resuggest([load], 18, zoom_load.BALANCED)
+    balanced = load.suggested_from
+    QgsSettings().setValue(SPEED_KEY, len(zoom_load.SPEEDS) - 1)
+    try:
+        window = _window([load])
+        assert load.suggested_from > balanced and window.state()["p"][0] == load.suggested_from
+    finally:
+        QgsSettings().remove(SPEED_KEY)
+
+
+def test_labels_follow_a_layer_shown_from_farther_out(plugin):
+    """Labels that start with the layer are "with the layer", also when the
+    layer is then shown from farther out."""
+    load = _heavy_load(labels=True, labels_from=13)
+    load.shown_from = 13
+    window = _window([load])
+    assert window.picks["p"]["labels"].currentText() == "with the layer"
+    pick = window.picks["p"]["out"]
+    pick.choice.setCurrentIndex(pick.choice.findData("show|full"))
+    assert window.chosen()["p"] == (0.0, 0.0)
+    labels = window.picks["p"]["labels"]
+    labels.setCurrentIndex(labels.findData(13))
+    features, limit = window.chosen()["p"]
+    assert features == 0.0 and limit > 0 and any("labels from" in part for part in window.changes()[0][1])
+
+
+def test_layer_names_are_shown_as_typed(plugin):
+    from q2vt_plugin.src.gui.zoom_load_dialog import SlowMapQuestion  # pylint: disable=import-error
+    load = _heavy_load()
+    load.name = "a <b>x</b>"
+    window = _window([load])
+    window.set_answer("custom")
+    pick = window.picks["p"]["out"]
+    pick.choice.setCurrentIndex(pick.choice.findData("hide|full"))
+    assert "&lt;b&gt;" in window.changes_label.text()
+    assert SlowMapQuestion(None, ["a <b>"], 1.0, 1.0) is not None
