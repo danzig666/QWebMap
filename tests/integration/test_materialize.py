@@ -3605,6 +3605,59 @@ def test_filled_line_keeps_the_symbol_opacity_and_offset(plugin, tmp_path):
         assert line.dataDefinedProperties().isActive(QgsSymbolLayer.Property.PropertyStrokeColor)
 
 
+@pytest.mark.parametrize("mode", [None, Qgis.LineClipMode.ClipToIntersection])
+@pytest.mark.parametrize("angle, distance", [("30 + \"id\" * 40", None), (None, "20 + \"id\" * 15"),
+                                             ("30 + \"id\" * 40", "20 + \"id\" * 15")])
+def test_hatch_follows_a_data_defined_angle_and_distance(plugin, tmp_path, mode, angle, distance):
+    """Each feature's own angle and distance (NULL: the static one): every
+    polygon was hatched with the static values, unreported."""
+    from qgis.core import QgsProperty, QgsSymbolLayer
+    wkts = ["POLYGON((-100 -100, -10 -100, -10 100, -100 100, -100 -100))",
+            "POLYGON((10 -80, 100 -100, 90 90, 20 100, 10 -80))"]
+    layer = _layer("Polygon", wkts, str(tmp_path / "src.gpkg"))
+    fill = _map_unit_hatch(20, 9)
+    if mode is not None:
+        fill.symbolLayer(0).setClipMode(mode)
+    P = QgsSymbolLayer.Property
+    for key, text in ((P.PropertyLineAngle, angle), (P.PropertyLineDistance, distance)):
+        if text:
+            fill.symbolLayer(0).setDataDefinedProperty(key, QgsProperty.fromExpression(text))
+    layer.setRenderer(QgsSingleSymbolRenderer(fill))
+    outputs, _, diags = _export_zooms(plugin, layer, tmp_path, 14, 18, EXTENT)
+    assert not diags.by_code("Q2VT_DDP_NO_EMITTER")
+    lines = [f.geometry() for out in outputs for f in out.getFeatures()]
+    assert lines
+    # QGIS measures the angle counter-clockwise; undirected, 0-180.
+    for index, wkt in enumerate(wkts):
+        want = (30 + index * 40) if angle else 20
+        step = (20 + index * 15) if distance else 9
+        polygon = QgsGeometry.fromWkt(wkt)
+        offsets = set()
+        for line in lines:
+            for part in line.asMultiPolyline() if line.isMultipart() else [line.asPolyline()]:
+                a, b = part[0], part[-1]
+                if a.distance(b) < 5 or not polygon.buffer(1, 5).contains(QgsGeometry.fromPolylineXY([a, b])):
+                    continue
+                got = math.degrees(math.atan2(b.y() - a.y(), b.x() - a.x())) % 180
+                assert abs((got - want + 90) % 180 - 90) < 2, (index, got, want)
+                radians = math.radians(want)
+                offsets.add(round((a.y() * math.cos(radians) - a.x() * math.sin(radians)) * 2) / 2)
+        offsets = sorted(offsets)
+        gaps = [q - p for p, q in zip(offsets, offsets[1:]) if q - p > 1]
+        assert gaps and all(gap == pytest.approx(step, abs=1.1) for gap in gaps), (index, gaps)
+
+
+def test_hatch_angle_following_the_map_scale_is_reported(plugin, tmp_path):
+    from qgis.core import QgsProperty, QgsSymbolLayer
+    layer = _layer("Polygon", ["POLYGON((-90 -90, 90 -90, 90 90, -90 90, -90 -90))"], str(tmp_path / "src.gpkg"))
+    fill = _map_unit_hatch(20, 15)
+    fill.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.Property.PropertyLineAngle,
+                                               QgsProperty.fromExpression("@map_scale / 100"))
+    layer.setRenderer(QgsSingleSymbolRenderer(fill))
+    _, _, diags = _export_zooms(plugin, layer, tmp_path, 14, 18, EXTENT)
+    assert diags.by_code("Q2VT_DDP_NO_EMITTER")
+
+
 @pytest.mark.parametrize("kind, wkt, unit, static", [
     ("LineString", "LINESTRING(-100 -60, 100 40)", Qgis.RenderUnit.MapUnits, 5),
     ("LineString", "LINESTRING(-100 -60, 0 0, 10 5, -5 10, 100 40)", Qgis.RenderUnit.Millimeters, 2),

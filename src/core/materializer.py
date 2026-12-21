@@ -4282,7 +4282,10 @@ class SymbolMaterializer:
         # get no hatch at all). Counted over the whole layer, also for a rule
         # drawing some of its features: on the safe side.
         _, _, count, diagonals = self._layer_totals(flat_rule.layer)
-        if self._over_budget(flat_rule, diagonals / spacing + 5 * count, "Hatch"):
+        values = self._hatch_expressions(flat_rule, layer)
+        lines = self._data_defined_hatch_lines(flat_rule.layer, *values["spacing_expr"], spacing) \
+            if "spacing_expr" in values else diagonals / spacing
+        if self._over_budget(flat_rule, lines + 5 * count, "Hatch"):
             return None
         crs = self.project_crs or crs_ref(flat_rule.layer.crs())
         symbol = sub.clone()
@@ -4303,9 +4306,9 @@ class SymbolMaterializer:
                 bleed=self._hatch_bleed(flat_rule, sub),
                 # A data-defined clip mode is read as clipped to the shape.
                 clip="none" if mode == _enum_value(Qgis.LineClipMode.NoClipping) and not clip_by_data
-                else "shape")
+                else "shape", **values)
         else:
-            recipe = mat.hatch_recipe(layer.lineAngle(), spacing, offset, crs, "feature")
+            recipe = mat.hatch_recipe(layer.lineAngle(), spacing, offset, crs, "feature", **values)
             inherit_opacity(flat_rule.rule.symbol(), symbol)
         if painter:
             # Clipped at the painter, QGIS paints nothing of the hatch
@@ -4319,6 +4322,57 @@ class SymbolMaterializer:
         if by_line:
             return [lines]
         return self._hatch_strips(flat_rule, layer, lines, spacing, offset, crs) or [lines]
+
+    def _hatch_expressions(self, flat_rule: FlattenedRule, layer) -> dict:
+        """A line pattern's data-defined angle and distance, evaluated for
+        each feature (mat.hatch_recipe); one following the map scale or the
+        view keeps the static value (reported)."""
+        from qgis.core import QgsExpression  # pylint: disable=import-outside-toplevel
+        P = QgsSymbolLayer.Property
+        props, out = layer.dataDefinedProperties(), {}
+        for name, key in (("angle_expr", P.PropertyLineAngle), ("spacing_expr", P.PropertyLineDistance)):
+            if not props.isActive(key):
+                continue
+            text = props.property(key).asExpression()
+            if set(QgsExpression(text).referencedVariables()) & (set(SCALE_VARIABLES) | map_view.VIEW_VARIABLES):
+                self._report("Q2VT_DDP_NO_EMITTER",
+                             "LinePatternFill: a data-defined angle or distance following the map "
+                             "scale has no browser equivalent; the static value is used.", flat_rule)
+                continue
+            out[name] = text if name == "angle_expr" else \
+                (text, self._scaled_map_distance(1.0, layer.distanceUnit()))
+        return out
+
+    def _data_defined_hatch_lines(self, layer, text: str, factor: float, spacing: float) -> float:
+        """Hatch lines of a layer whose spacing is data-defined, for the
+        budget: each feature's bounding box diagonal over its spacing."""
+        from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform,  # pylint: disable=import-outside-toplevel
+                               QgsExpression, QgsExpressionContext, QgsExpressionContextUtils,
+                               QgsFeatureRequest)
+        expression = QgsExpression(text)
+        context = QgsExpressionContext(QgsExpressionContextUtils.globalProjectLayerScopes(layer))
+        context.setFields(layer.fields())
+        expression.prepare(context)
+        transform = None
+        if self.project_crs and crs_ref(layer.crs()) != self.project_crs:
+            transform = QgsCoordinateTransform(layer.crs(), QgsCoordinateReferenceSystem(self.project_crs),
+                                               QgsProject.instance())
+        request = QgsFeatureRequest().setSubsetOfAttributes(
+            sorted(expression.referencedColumns() - {""}), layer.fields())
+        lines = 0.0
+        for feature in layer.getFeatures(request):
+            geometry = feature.geometry()
+            if geometry.isEmpty() or not _projected(geometry, transform):
+                continue
+            context.setFeature(feature)
+            try:
+                distance = float(expression.evaluate(context)) * factor
+            except (TypeError, ValueError):
+                distance = spacing
+            if distance > 0:
+                bounds = geometry.boundingBox()
+                lines += math.hypot(bounds.width(), bounds.height()) / distance
+        return lines
 
     def _hatch_bleed(self, flat_rule: FlattenedRule, sub) -> float:
         """QgsSymbolLayerUtils::estimateMaxSymbolBleed of a hatch's line
