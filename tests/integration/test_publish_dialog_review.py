@@ -4,6 +4,7 @@ imports nothing; the layer list follows the project; the basemap's settings
 are off without a basemap; the layer extent mode without its layer is the
 map view (and asks before the export like it)."""
 
+import copy
 import os
 import json
 import time
@@ -697,4 +698,174 @@ def test_the_field_table_has_room_for_its_fields(plugin, monkeypatch, tmp_path):
     _settle(0.2)
     row = dialog.i_fields.verticalHeader().defaultSectionSize()
     assert dialog.i_fields.height() >= dialog.i_fields.horizontalHeader().height() + 12 * row
+    dialog.close()
+
+
+def _open(**_):
+    from q2vt_plugin.src.gui.publish_dialog import PublishDialog  # pylint: disable=import-error
+    return PublishDialog(iface=None)
+
+
+def test_settings_of_a_layer_whose_source_is_missing_stay(plugin, monkeypatch, tmp_path):
+    """A moved file or an offline database: the layer has no fields to show,
+    its saved popups, keys, parcel report and house number fields stay."""
+    from q2vt_plugin.src.publishing.models import FilterField, PopupField  # pylint: disable=import-error
+    dialog, parcels = _dialog(plugin, monkeypatch, tmp_path)
+    profile, layer_id = dialog.collect(), parcels.id()
+    config = profile.layer(layer_id)
+    config.popup_fields, config.search_fields = [PopupField("hrsz", "Lot", "string")], ["hrsz"]
+    config.key_fields, config.filter_fields = ["hrsz"], [FilterField("zone", "values", "")]
+    info = profile.parcel_info
+    info.parcel_layer_id, info.key_field, info.fields = layer_id, "hrsz", [PopupField("terulet", "Area", "number")]
+    info.zoning_layer_id, info.zoning_code_field = layer_id, "zone"
+    info.zoning_fields = [PopupField("zone", "Zone", "string")]
+    profile.interaction.address_layer_id, profile.interaction.address_number_field = layer_id, "hrsz"
+    dialog._populate(copy.deepcopy(profile))  # pylint: disable=protected-access
+    assert dialog.save_settings() and dialog.profile.parcel_info.key_field == "hrsz"
+    dialog.close()
+    project = QgsProject.instance()
+    assert project.write()
+    file_name = project.fileName()
+    del parcels, config, info, profile
+    project.clear()
+    os.rename(tmp_path / "parcels.gpkg", tmp_path / "moved.gpkg")
+    assert project.read(file_name) and not project.mapLayer(layer_id).isValid()
+    dialog = _open()
+    dialog.show()
+    for index in range(dialog.tabs.count()):
+        dialog.tabs.setCurrentIndex(index)
+    profile = dialog.collect()
+    config, info = profile.layer(layer_id), profile.parcel_info
+    assert [f.field for f in config.popup_fields] == config.search_fields == config.key_fields == ["hrsz"]
+    assert [f.field for f in config.filter_fields] == ["zone"]
+    assert (info.key_field, [f.field for f in info.fields]) == ("hrsz", ["terulet"])
+    assert (info.zoning_code_field, [f.field for f in info.zoning_fields]) == ("zone", ["zone"])
+    assert (profile.interaction.address_layer_id, profile.interaction.address_number_field) == (layer_id, "hrsz")
+    dialog.close()
+
+
+def test_a_name_order_or_view_changed_since_the_export_is_exported_again(plugin, monkeypatch, tmp_path):
+    dialog, parcels = _dialog(plugin, monkeypatch, tmp_path)
+    root = QgsProject.instance().layerTreeRoot()
+    group = root.addGroup("Plan")
+    dialog._watch_export()  # pylint: disable=protected-access
+    from qgis.core import QgsMapThemeCollection
+    for change in (lambda: parcels.setName("Telkek"), lambda: group.setName("Terv"),
+                   lambda: root.insertChildNode(0, group.clone()),
+                   lambda: QgsProject.instance().mapThemeCollection().insert(
+                       "Nézet", QgsMapThemeCollection.MapThemeRecord())):
+        dialog.local_profile_json = "exported"
+        change()
+        assert dialog.local_profile_json is None
+    dialog.close()
+
+
+def test_two_groups_of_the_same_name_can_be_saved(plugin, monkeypatch, tmp_path):
+    from q2vt_plugin.src.gui.publish_dialog import COL_VISIBLE, UNCHECKED  # pylint: disable=import-error
+    dialog, _parcels = _dialog(plugin, monkeypatch, tmp_path)
+    dialog.close()
+    root = QgsProject.instance().layerTreeRoot()
+    root.addGroup("Plan")
+    root.addGroup("Plan")
+    dialog = _open()
+    for item in dialog._group_items():  # pylint: disable=protected-access
+        item.setCheckState(COL_VISIBLE, UNCHECKED)
+    assert dialog.save_settings() and len(dialog.profile.groups) == 1
+    dialog.close()
+
+
+def test_saving_the_project_saves_the_open_windows_settings(plugin, monkeypatch, tmp_path):
+    from q2vt_plugin.src.gui import publication_profiles as store  # pylint: disable=import-error
+    dialog, _parcels = _dialog(plugin, monkeypatch, tmp_path)
+    dialog.show()
+    dialog.e_title.setText("Új cím")
+    project = QgsProject.instance()
+    assert project.write() and not project.isDirty()
+    dialog.hide()
+    file_name = project.fileName()
+    project.clear()
+    assert project.read(file_name)
+    assert store.active_profile(project)[0].title == "Új cím"
+
+
+def test_the_list_follows_group_names_views_and_report_layers(plugin, monkeypatch, tmp_path):
+    from qgis.core import QgsMapThemeCollection, QgsVectorLayer
+    from q2vt_plugin.src.gui.publish_dialog import CHECKED, COL_VISIBLE, UNCHECKED  # pylint: disable=import-error
+    dialog, parcels = _dialog(plugin, monkeypatch, tmp_path)
+    dialog.close()
+    project = QgsProject.instance()
+    themes = project.mapThemeCollection()
+    outer = project.layerTreeRoot().addGroup("Plan")
+    outer.addGroup("Zones")
+    for name in ("Old", "Kept"):
+        themes.insert(name, QgsMapThemeCollection.MapThemeRecord())
+    other = QgsVectorLayer("Polygon?crs=EPSG:3857&field=a:int", "Another", "memory")
+    project.addMapLayer(other)
+    dialog = _open()
+    for item in dialog._group_items():  # pylint: disable=protected-access
+        item.setCheckState(COL_VISIBLE, UNCHECKED)
+    for row in range(dialog.themes_list.count()):
+        dialog.themes_list.item(row).setCheckState(CHECKED)
+    dialog.p_enabled.setChecked(True)
+    dialog.p_layer.setLayer(parcels)
+    dialog.p_zoning.setLayer(parcels)
+    outer.setName("Plan 2026")
+    themes.renameMapTheme("Kept", "Renamed")
+    themes.removeMapTheme("Old")
+    themes.insert("New", QgsMapThemeCollection.MapThemeRecord())
+    project.addMapLayer(QgsVectorLayer("LineString?crs=EPSG:3857", "Cut", "memory"))
+    project.removeMapLayer(parcels.id())
+    _settle()
+    profile = dialog.collect()
+    assert sorted(group.path for group in profile.groups) == [["Plan 2026"], ["Plan 2026", "Zones"]]
+    assert not any(group.initially_visible for group in profile.groups)
+    shown = [dialog.themes_list.item(row).text() for row in range(dialog.themes_list.count())]
+    assert sorted(shown) == ["New", "Renamed"] and profile.themes.names == ["Renamed"]
+    assert profile.parcel_info.parcel_layer_id == "" and profile.parcel_info.zoning_layer_id == ""
+    assert [dialog.p_cuts.item(row).text() for row in range(dialog.p_cuts.count())] == ["Cut"]
+    assert dialog.p_restrictions.rowCount() == 2
+    dialog.p_enabled.setChecked(False)
+    dialog.close()
+
+
+def test_the_map_view_is_cut_to_what_a_web_map_shows(plugin, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from qgis.core import QgsCoordinateReferenceSystem
+    dialog, _parcels = _dialog(plugin, monkeypatch, tmp_path)
+    canvas = SimpleNamespace(extent=lambda: QgsRectangle(10, 40, 40, 89.9), mapSettings=lambda: SimpleNamespace(
+        destinationCrs=lambda: QgsCoordinateReferenceSystem("EPSG:4326")))
+    dialog.iface = SimpleNamespace(mapCanvas=lambda: canvas)
+    extent = dialog._canvas_extent_3857()  # pylint: disable=protected-access
+    assert extent[3] <= 20037508.35 and extent[1] < extent[3]
+    dialog.iface = None
+    dialog.close()
+
+
+def test_simple_page_scales(plugin, monkeypatch, tmp_path):
+    """The preview is drawn at the scale asked for (degrees too), the slider
+    keeps the scale chosen when the page is shown again, and a removed last
+    layer greys the make buttons."""
+    from qgis.core import QgsCoordinateReferenceSystem
+    from qgis.PyQt.QtCore import QSize
+    from q2vt_plugin.src.gui.detail_scale import SCALES, preview_settings  # pylint: disable=import-error
+    dialog, parcels = _dialog(plugin, monkeypatch, tmp_path)
+    project = QgsProject.instance()
+    extent = QgsRectangle(2119000, 6019000, 2123000, 6023000)
+    for epsg in (4326, 3857, 23700):
+        project.setCrs(QgsCoordinateReferenceSystem(f"EPSG:{epsg}"))
+        settings = preview_settings(project, [parcels], extent, 25000, QSize(600, 400), extent.center())
+        assert abs(settings.scale() - 25000) < 50, epsg
+    dialog.set_simple_view(True, remember=False)
+    page = dialog.simple
+    page.auto.setChecked(False)
+    for index in range(len(SCALES)):
+        page.zoom.setValue(index)
+        page.refresh()
+        assert page.zoom.value() == index
+    assert page.make.isEnabled()
+    project.removeMapLayer(parcels.id())
+    _settle()
+    assert dialog.map_is_empty() and not page.make.isEnabled()
+    page.wait_for_preview()
     dialog.close()

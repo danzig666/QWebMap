@@ -14,7 +14,7 @@ from osgeo import gdal, osr
 from qgis.core import QgsRasterLayer, QgsRectangle
 
 from publishing.controller import export_local
-from publishing.models import LayerConfig
+from publishing.models import LayerConfig, PublicationProfile
 from publishing.provenance import layer_logical_id
 from publishing.validation import open_pmtiles, validate_pmtiles, vector_only_violations
 from q2vt_fixtures import reset_project
@@ -553,3 +553,86 @@ def test_vector_image_cache_key_follows_filter_table_and_attributes(tmp_path):
     assert key(QgsVectorLayer(shp, "pts", "ogr")) != first  # attributes edited
     assert key(QgsVectorLayer(gpkg + "|layername=a", "pts", "ogr")) != \
         key(QgsVectorLayer(gpkg + "|layername=b", "pts", "ogr"))
+
+
+def _small_tiff(path, epsg, origin, pixel, size=200, value=120):
+    ds = gdal.GetDriverByName("GTiff").Create(str(path), size, size, 3, gdal.GDT_Byte)
+    ds.SetGeoTransform([origin[0], pixel, 0, origin[1], 0, -pixel])
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(epsg)
+    ds.SetProjection(srs.ExportToWkt())
+    data = np.full((size, size), value, np.uint8)
+    data[:, :size // 4] = 0
+    for band in (1, 2, 3):
+        ds.GetRasterBand(band).WriteArray(data)
+    ds = None
+    return str(path)
+
+
+def test_the_warped_copy_keeps_what_was_set_in_qgis(tmp_path):
+    """Transparency's "additional no data value" is not in the file: drawn
+    from the layer (a copy published the hidden border black). A CRS set in
+    QGIS over the file's places the copy."""
+    from q2vt_plugin.src.publishing import raster_tiles  # pylint: disable=import-error
+    from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsRasterRange
+    project = reset_project()
+    world = QgsRectangle(-20037508, -20037508, 20037508, 20037508)
+
+    def plan(layer):
+        profile = PublicationProfile(title="t", slug="t")
+        profile.view.min_zoom, profile.view.max_zoom = 3, 5
+        return raster_tiles.plan_layer(project, layer, LayerConfig(layer.id()), profile, world)
+    layer = QgsRasterLayer(_small_tiff(tmp_path / "wide.tif", 4326, (10, 60), 0.05), "Wide")
+    project.addMapLayer(layer)
+    assert raster_tiles.warped_copy(layer, plan(layer), 256, str(tmp_path / "a.tif")) is not None
+    layer.dataProvider().setUserNoDataValue(1, [QgsRasterRange(0, 0)])
+    assert raster_tiles.warped_copy(layer, plan(layer), 256, str(tmp_path / "b.tif")) is None
+    moved = QgsRasterLayer(_small_tiff(tmp_path / "utm.tif", 32633, (300000, 5800000), 4000), "UTM")
+    moved.setCrs(QgsCoordinateReferenceSystem("EPSG:32634"))  # the file says 33
+    project.addMapLayer(moved)
+    copy = raster_tiles.warped_copy(moved, plan(moved), 256, str(tmp_path / "c.tif"))
+    box = QgsCoordinateTransform(moved.crs(), QgsCoordinateReferenceSystem("EPSG:3857"),
+                                 project).transformBoundingBox(moved.extent())
+    assert copy is not None and abs(copy.extent().center().x() - box.center().x()) < 0.05 * box.width()
+
+
+def test_raster_cache_key_follows_nodata_and_virtual_sources(tmp_path):
+    from q2vt_plugin.src.publishing import raster_tiles  # pylint: disable=import-error
+    from qgis.core import QgsRasterRange
+    project = reset_project()
+    path = make_raster(tmp_path / "ortho.tif")
+    mosaic = str(tmp_path / "mosaic.vrt")
+    gdal.BuildVRT(mosaic, [path]).FlushCache()
+
+    def key(layer):
+        plan = raster_tiles.RasterPlan(layer.id(), 10, 12, 10, (0, 0, 1, 1))
+        return raster_tiles.raster_cache_key(project, layer, LayerConfig(layer.id()), plan, "normal")
+    layer = QgsRasterLayer(path, "Ortho")
+    first = key(layer)
+    assert first and key(layer) == first
+    layer.dataProvider().setUserNoDataValue(1, [QgsRasterRange(0, 0)])
+    assert key(layer) not in (None, first)
+    # A mosaic's sources can change without the .vrt: never cached.
+    virtual = QgsRasterLayer(mosaic, "Mosaic")
+    assert virtual.isValid() and key(virtual) is None
+
+
+def test_zooms_of_layers_hidden_by_scale(tmp_path):
+    """Hidden zoomed in beyond a scale: sharp up to there (the web map shows
+    the 256 px tiles of the next zoom). Hidden, then a picture: no images of
+    the hidden zooms."""
+    from q2vt_plugin.src.publishing import raster_tiles  # pylint: disable=import-error
+    from publishing.qgis_model import _zoom_of_scale
+    project, profile, parcels, ortho = _project(tmp_path)
+    profile.view.min_zoom, profile.view.max_zoom = 8, 18
+    raster = profile.layers[1]
+    raster.raster_max_zoom = 18
+    raster.max_scale = next(s for s in range(1000, 10 ** 7, 500) if _zoom_of_scale(s) <= 14)
+    plan = raster_tiles.plan_layer(project, ortho, raster, profile, EXTENT)
+    assert plan.max_zoom == 15
+    vector = profile.layers[0]
+    assert raster_tiles.plan_vector_image(project, parcels, profile, EXTENT, 15).min_zoom < 12
+    vector.min_scale = next(s for s in range(1000, 10 ** 7, 500) if _zoom_of_scale(s) <= 12.5)
+    plan = raster_tiles.plan_vector_image(project, parcels, profile, EXTENT, 15)
+    assert (plan.min_zoom, plan.max_zoom) == (12, 14)
+    assert raster_tiles.plan_vector_image(project, parcels, profile, EXTENT, 12) is None

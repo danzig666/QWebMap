@@ -28,7 +28,8 @@ from qgis.core import (Qgis, QgsApplication, QgsCoordinateReferenceSystem, QgsCo
                        QgsCsException, QgsExpression, QgsGeometry, QgsIconUtils, QgsLayerTreeGroup,
                        QgsLayerTreeLayer, QgsMessageLog, QgsProcessingFeedback, QgsProject, QgsRasterLayer,
                        QgsRectangle, QgsSettings, QgsTask, QgsVectorLayer, QgsWkbTypes)
-from qgis.PyQt.QtCore import QCoreApplication, Qt, QTimer, QUrl, pyqtSignal
+from qgis.PyQt import sip
+from qgis.PyQt.QtCore import QCoreApplication, QEvent, Qt, QTimer, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QDesktopServices, QGuiApplication
 from qgis.PyQt.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                  QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
@@ -194,6 +195,8 @@ class PublishDialog(QDialog):
         self.setWindowTitle(tr("Publish Web Map — QWebMap {}").format(plugin_version()))
         self.layer_configs = {}
         self.current_layer_id = None
+        self._fields_shown = True  # the Interaction tab's fields table holds the current layer's fields
+        self._group_nodes = []
         self.local_result = None
         self.local_profile_json = None
         self.preview_server = None
@@ -208,6 +211,8 @@ class PublishDialog(QDialog):
         self._back_timer.setSingleShot(True)
         self._back_timer.timeout.connect(self._back_from_drawing)
         self.profile = self._load_profile()
+        # Before the layer lists connect: they move on to another layer at once.
+        self.project.layersWillBeRemoved.connect(self._layers_leaving)
         self._build()
         self._default_size()
         self._restore_geometry()
@@ -232,12 +237,79 @@ class PublishDialog(QDialog):
         root = self.project.layerTreeRoot()
         for signal in (root.addedChildren, root.removedChildren, root.nameChanged):
             signal.connect(self._layers_changed)
+        themes = self.project.mapThemeCollection()
+        themes.mapThemesChanged.connect(self._layers_changed)
+        themes.mapThemeRenamed.connect(self._theme_renamed)
+        # Saving the project with the window open saves its settings too.
+        self.project.writeProject.connect(self._project_written)
         self.simple.settings_loaded(self.new_settings)
         self.set_simple_view(QgsSettings().value(self.VIEW_KEY, "") == "simple", remember=False)
 
     def _layers_changed(self, *_):
         if not self._project_gone:
             self._tree_timer.start()
+
+    def _project_written(self, *_):
+        """The project is being saved (Ctrl+S in QGIS) while the window is
+        open: its settings go into the file as if it had been closed first.
+        Settings with problems stay in the window only."""
+        if self._project_gone or self.feedback is not None:
+            return
+        try:
+            if self._profile_json() != self._saved_json:
+                self.save_settings(quiet=True)
+        except Exception:  # noqa: BLE001 - saving the project must not fail
+            pass
+
+    def changeEvent(self, event):  # noqa: N802
+        """Left for QGIS with changed settings: the project is marked
+        modified, so QGIS asks before another one is opened (which would
+        drop the settings of this window)."""
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow() and \
+                self.isVisible() and hasattr(self, "_saved_json") and not self._project_gone and \
+                self.feedback is None and not self.project.isDirty():
+            if self._profile_json() != self._saved_json:
+                self.project.setDirty(True)
+
+    def _layers_leaving(self, layer_ids):
+        """A parcel report layer removed from the project: none is chosen
+        then (the lists would silently move on to another layer)."""
+        for combo in (self.p_layer, self.p_zoning, self.p_regulation, self.p_text):
+            layer = combo.currentLayer()
+            if layer is not None and layer.id() in layer_ids:
+                combo.setLayer(None)
+                if self.p_enabled.isChecked():
+                    self.status.setText(tr("Parcel report: “{}” was removed from the project; choose "
+                                           "another layer on the Parcel report tab.").format(layer.name()))
+
+    def _theme_renamed(self, old, new):
+        for i in range(self.themes_list.count()):
+            if self.themes_list.item(i).text() == old:
+                initial = self.theme_initial.currentData() == old
+                self.themes_list.blockSignals(True)
+                self.themes_list.item(i).setText(new)
+                self.themes_list.blockSignals(False)
+                self._refresh_initial_theme()
+                if initial:
+                    self.theme_initial.setCurrentIndex(max(0, self.theme_initial.findData(new)))
+        self._layers_changed()
+
+    def _follow_group_names(self, profile):
+        """Groups renamed in QGIS since the list was filled: their settings
+        (kept by path) and those of the groups inside them go along."""
+        moved = {}
+        for path, node in self._group_nodes:
+            if sip.isdeleted(node):
+                continue
+            now, parent = [node.name()], node.parent()
+            while parent is not None and parent.parent() is not None:
+                now.insert(0, parent.name())
+                parent = parent.parent()
+            if tuple(now) != path:
+                moved.setdefault(path, now)
+        for config in profile.groups:
+            config.path = list(moved.get(tuple(config.path), config.path))
 
     def _refresh_layers(self):
         """The layer list rebuilt from the window's current settings (so
@@ -253,7 +325,10 @@ class PublishDialog(QDialog):
             self._tree_timer.start(1000)
             return
         self.profile = profile
+        self._follow_group_names(profile)
         self._fill_tree(profile)
+        self._fill_themes(profile)
+        self._fill_parcel_lists(profile.parcel_info)
         try:
             self._fill_interaction_layers()
         except Exception:  # noqa: BLE001 - the Interaction tab fills itself when shown
@@ -361,6 +436,12 @@ class PublishDialog(QDialog):
         transform = QgsCoordinateTransform(canvas.mapSettings().destinationCrs(),
                                            QgsCoordinateReferenceSystem("EPSG:3857"), self.project)
         box = transform.transformBoundingBox(canvas.extent() if rect is None else rect)
+        # Cut to the square a web map shows (as the layer extent): a view past
+        # the poles opened the web map half empty.
+        world = 20037508.342789244
+        box = box.intersect(QgsRectangle(-world, -world, world, world))
+        if box.isEmpty():
+            raise QgsCsException("outside Web Mercator")
         return [box.xMinimum(), box.yMinimum(), box.xMaximum(), box.yMaximum()]
 
     # ------------------------------------------------------------------ UI
@@ -1553,6 +1634,7 @@ class PublishDialog(QDialog):
     def _fill_tree(self, profile):
         self.tree.blockSignals(True)
         self.tree.clear()
+        self._group_nodes = []  # (path, layer tree node) of each group row
         configs = {c.layer_id: c for c in profile.layers}
 
         def add(group, parent, path):
@@ -1562,6 +1644,7 @@ class PublishDialog(QDialog):
                     config = profile.group(sub) or GroupConfig(list(sub))
                     item = QTreeWidgetItem(parent, [child.name()])
                     item.setData(0, GROUP_ROLE, list(sub))
+                    self._group_nodes.append((sub, child))
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                     item.setCheckState(COL_PUBLISH, UNCHECKED)
                     item.setCheckState(COL_VISIBLE, _check(config.initially_visible))
@@ -2405,7 +2488,7 @@ class PublishDialog(QDialog):
         top = QHBoxLayout()
         parcel_box = QGroupBox(tr("Parcels"))
         form = QFormLayout(parcel_box)
-        self.p_layer = self._layer_combo("polygon")
+        self.p_layer = self._layer_combo("polygon", allow_empty=True, empty_text=tr("(choose a layer)"))
         self.p_key = self._field_combo(self.p_layer)
         self.p_fields = self._fields_table()
         self.p_layer.layerChanged.connect(self._parcel_layer_changed)
@@ -2415,7 +2498,7 @@ class PublishDialog(QDialog):
         top.addWidget(parcel_box, 1)
         zoning_box = QGroupBox(tr("Zoning (parts of the parcel)"))
         form = QFormLayout(zoning_box)
-        self.p_zoning = self._layer_combo("polygon")
+        self.p_zoning = self._layer_combo("polygon", allow_empty=True, empty_text=tr("(choose a layer)"))
         self.p_code = self._field_combo(self.p_zoning)
         self.p_zone_fields = self._fields_table()
         self.p_zoning.layerChanged.connect(self._zoning_layer_changed)
@@ -2536,9 +2619,11 @@ class PublishDialog(QDialog):
                                 (self.p_regulation, info.regulation_layer_id), (self.p_text, info.text_layer_id)):
             if layer_id and project_layer(layer_id) is not None:
                 combo.setLayer(project_layer(layer_id))
-            elif combo in (self.p_regulation, self.p_text):
+            elif combo in (self.p_regulation, self.p_text) or info.enabled or layer_id:
                 combo.setLayer(None)
-            elif info.enabled:  # these two have no empty choice: say so, not a silent other layer
+            elif combo.currentLayer() is None and combo.count() > 1:  # new settings: the first polygon layer
+                combo.setLayer(combo.layer(1))  # (setCurrentIndex tells the field lists nothing)
+            if layer_id and info.enabled and project_layer(layer_id) is None:
                 self.log(tr("Parcel report: a layer of these settings is not in this project; "
                             "check the Parcel report tab."))
         # Fields as in these settings (empty ones too: not the previous settings' choice).
@@ -2551,6 +2636,14 @@ class PublishDialog(QDialog):
         self.p_code.setField(info.zoning_code_field or "")
         self._guess_zone_code(self.p_zoning.currentLayer())  # an id field saved before: the real code
         self.p_regulation_code.setField(info.regulation_code_field or "")
+        self._fill_parcel_lists(info)
+        self.p_min_area.setValue(info.min_area)
+        self.p_min_share.setValue(info.min_share)
+        self.p_disclaimer.setPlainText(info.disclaimer)
+
+    def _fill_parcel_lists(self, info):
+        """The cut lines and restrictions: the project's layers, those of the
+        settings ticked."""
         cuts = {c.layer_id: c for c in info.cut_lines}
         restrictions = {r.layer_id: r for r in info.restrictions}
         self.p_cuts.clear()
@@ -2578,6 +2671,8 @@ class PublishDialog(QDialog):
             fields.addItem("", "")
             for field in layer.fields():
                 fields.addItem(field.name(), field.name())
+            if config and config.name_field and not layer.isValid():  # (its source is not reachable now)
+                fields.addItem(config.name_field, config.name_field)
             fields.setCurrentIndex(max(0, fields.findData(config.name_field if config else "")))
             self.p_restrictions.setCellWidget(row, 2, fields)
             distance = QDoubleSpinBox()
@@ -2586,27 +2681,38 @@ class PublishDialog(QDialog):
             self.p_restrictions.setCellWidget(row, 3, distance)
             self.p_restrictions.setItem(row, 4, QTableWidgetItem(config.note if config else ""))
             self.p_restrictions.setItem(row, 5, QTableWidgetItem(config.reference if config else ""))
-        self.p_min_area.setValue(info.min_area)
-        self.p_min_share.setValue(info.min_share)
-        self.p_disclaimer.setPlainText(info.disclaimer)
+
+    @staticmethod
+    def _unreachable(layer, saved_id, field_count=None) -> bool:
+        """The layer of the settings, its source not reachable now (a moved
+        file, an offline database): it has no fields to choose from, so the
+        saved ones stay. ``field_count``: the rows of its fields table, empty
+        too when the source came back since the table was filled."""
+        return layer is not None and layer.id() == saved_id and (not layer.isValid() or field_count == 0)
 
     def _collect_parcel_tab(self, profile):
         info = profile.parcel_info
         info.enabled = self.p_enabled.isChecked()
-        info.parcel_layer_id = self.p_layer.currentLayer().id() if self.p_layer.currentLayer() else ""
-        info.key_field = self.p_key.currentField()
-        info.fields = self._read_fields_table(self.p_fields)
-        info.zoning_layer_id = self.p_zoning.currentLayer().id() if self.p_zoning.currentLayer() else ""
-        info.zoning_code_field = self.p_code.currentField()
-        info.zoning_fields = self._read_fields_table(self.p_zone_fields)
+        parcels = self.p_layer.currentLayer()
+        if not self._unreachable(parcels, info.parcel_layer_id, self.p_fields.rowCount()):
+            info.key_field = self.p_key.currentField() if parcels else ""
+            info.fields = self._read_fields_table(self.p_fields)
+        info.parcel_layer_id = parcels.id() if parcels else ""
+        zoning = self.p_zoning.currentLayer()
+        if not self._unreachable(zoning, info.zoning_layer_id, self.p_zone_fields.rowCount()):
+            info.zoning_code_field = self.p_code.currentField() if zoning else ""
+            info.zoning_fields = self._read_fields_table(self.p_zone_fields)
+        info.zoning_layer_id = zoning.id() if zoning else ""
         regulation = self.p_regulation.currentLayer()
+        if not self._unreachable(regulation, info.regulation_layer_id, self.p_regulation_fields.rowCount()):
+            info.regulation_code_field = self.p_regulation_code.currentField() if regulation else ""
+            info.regulation_fields = self._read_fields_table(self.p_regulation_fields) if regulation else []
         info.regulation_layer_id = regulation.id() if regulation else ""
-        info.regulation_code_field = self.p_regulation_code.currentField() if regulation else ""
-        info.regulation_fields = self._read_fields_table(self.p_regulation_fields) if regulation else []
         texts = self.p_text.currentLayer()
+        if not self._unreachable(texts, info.text_layer_id):
+            info.text_code_field = self.p_text_code.currentField() if texts else ""
+            info.text_field = self.p_text_field.currentField() if texts else ""
         info.text_layer_id = texts.id() if texts else ""
-        info.text_code_field = self.p_text_code.currentField() if texts else ""
-        info.text_field = self.p_text_field.currentField() if texts else ""
         info.cut_lines = [CutLineConfig(self.p_cuts.item(i).data(LAYER_ROLE), self.p_cuts.item(i).text())
                           for i in range(self.p_cuts.count()) if self.p_cuts.item(i).checkState() == CHECKED]
         restrictions = []
@@ -3030,19 +3136,7 @@ class PublishDialog(QDialog):
             self.e_accent.setColor(QColor(profile.accent_color))
         else:
             self.e_accent.setText(profile.accent_color)
-        themes = self.project.mapThemeCollection().mapThemes()
-        self.theme_pick.clear()
-        self.theme_pick.addItems(themes)
-        self.themes_list.blockSignals(True)
-        self.themes_list.clear()
-        for name in themes:
-            item = QListWidgetItem(name)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(_check(name in profile.themes.names))
-            self.themes_list.addItem(item)
-        self.themes_list.blockSignals(False)
-        self._refresh_initial_theme()
-        self.theme_initial.setCurrentIndex(max(0, self.theme_initial.findData(profile.themes.initial)))
+        self._fill_themes(profile)
         self._fill_parcel_tab(profile)
         basemap = profile.basemap
         self.b_kind.setCurrentIndex(max(0, self.b_kind.findData(basemap.kind)))
@@ -3121,6 +3215,24 @@ class PublishDialog(QDialog):
         if self.is_simple_view():
             self.simple.refresh()
         self._update_make_buttons()
+
+    def _fill_themes(self, profile):
+        """The project's map themes, those of the settings ticked."""
+        themes = self.project.mapThemeCollection().mapThemes()
+        picked = self.theme_pick.currentText()
+        self.theme_pick.clear()
+        self.theme_pick.addItems(themes)
+        self.theme_pick.setCurrentIndex(max(0, self.theme_pick.findText(picked)))
+        self.themes_list.blockSignals(True)
+        self.themes_list.clear()
+        for name in themes:
+            item = QListWidgetItem(name)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(_check(name in profile.themes.names))
+            self.themes_list.addItem(item)
+        self.themes_list.blockSignals(False)
+        self._refresh_initial_theme()
+        self.theme_initial.setCurrentIndex(max(0, self.theme_initial.findData(profile.themes.initial)))
 
     def _tab_changed(self, index):
         if self.tabs.widget(index) is not None and self.tabs.tabText(index) == tr("Interaction"):
@@ -3230,6 +3342,7 @@ class PublishDialog(QDialog):
         popups = {p.field: p for p in config.popup_fields}
         filters = {f.field: f for f in config.filter_fields}
         fields = layer.fields()
+        self._fields_shown = layer.isValid()
         self.i_fields.setRowCount(fields.count())
         for row in range(fields.count()):
             name = fields.at(row).name()
@@ -3290,6 +3403,8 @@ class PublishDialog(QDialog):
         config.label_always = self.i_label_always.isChecked()
         config.snap = self.i_snap.isChecked()
         config.deep_links = self.i_links.isChecked()
+        if not self._fields_shown:  # its source was not reachable: no fields to choose from, the saved ones stay
+            return
         config.height_field = self.i_height.currentData() or ""
         popups, search, keys, filters = [], [], [], []
         titles = {f.field: f.alias for f in config.filter_fields}  # (no widget: kept)
@@ -3346,11 +3461,15 @@ class PublishDialog(QDialog):
         profile.layers = layers
         groups = []
         folded = {tuple(g.path) for g in profile.groups if not g.expanded}  # (no widget: kept)
+        seen = set()
         for item in self._group_items():
+            if tuple(item.data(0, GROUP_ROLE)) in seen:
+                continue  # groups of the same name side by side share their settings
             toggleable = item.checkState(COL_TOGGLE) == CHECKED
             visible = item.checkState(COL_VISIBLE) == CHECKED or not toggleable
             expanded = tuple(item.data(0, GROUP_ROLE)) not in folded
             if not toggleable or not visible or not expanded:  # only groups that differ from the defaults
+                seen.add(tuple(item.data(0, GROUP_ROLE)))
                 groups.append(GroupConfig(list(item.data(0, GROUP_ROLE)), toggleable=toggleable,
                                           initially_visible=visible, expanded=expanded))
         profile.groups = groups
@@ -3380,11 +3499,12 @@ class PublishDialog(QDialog):
             setattr(profile.interaction, key, box.isChecked())
         profile.interaction.google_api_key = self.i_google_key.text().strip()
         address_layer = self.i_address_layer.currentLayer()
-        profile.interaction.address_layer_id = address_layer.id() if address_layer is not None else ""
-        profile.interaction.address_number_field = self.i_address_number.currentField() if address_layer else ""
-        profile.interaction.address_street_field = self.i_address_street.currentField() if address_layer else ""
-        if address_layer is not None and not profile.interaction.address_number_field:
-            profile.interaction.address_layer_id = ""
+        if not self._unreachable(address_layer, profile.interaction.address_layer_id):
+            profile.interaction.address_layer_id = address_layer.id() if address_layer is not None else ""
+            profile.interaction.address_number_field = self.i_address_number.currentField() if address_layer else ""
+            profile.interaction.address_street_field = self.i_address_street.currentField() if address_layer else ""
+            if address_layer is not None and not profile.interaction.address_number_field:
+                profile.interaction.address_layer_id = ""
         out = profile.output
         out.archive = self.o_archive.currentData()
         out.local_directory = self.o_dir.text().strip()
@@ -3708,6 +3828,11 @@ class PublishDialog(QDialog):
         if watched is None:
             watched = self._watched_layers = set()
             for signal in (self.project.layersAdded, self.project.layersRemoved, self.project.crsChanged):
+                signal.connect(self._export_outdated)
+            # Names, order and groups of the layer list; the views.
+            root = self.project.layerTreeRoot()
+            for signal in (root.addedChildren, root.removedChildren, root.nameChanged, root.layerOrderChanged,
+                           self.project.mapThemeCollection().mapThemesChanged):
                 signal.connect(self._export_outdated)
         for layer_id, layer in self.project.mapLayers().items():
             if layer_id in watched:
@@ -4418,6 +4543,11 @@ class PublishDialog(QDialog):
             root = self.project.layerTreeRoot()
             for signal in (root.addedChildren, root.removedChildren, root.nameChanged):
                 signal.disconnect(self._layers_changed)
+            self.project.layersWillBeRemoved.disconnect(self._layers_leaving)
+            self.project.writeProject.disconnect(self._project_written)
+            themes = self.project.mapThemeCollection()
+            themes.mapThemesChanged.disconnect(self._layers_changed)
+            themes.mapThemeRenamed.disconnect(self._theme_renamed)
         except (TypeError, RuntimeError):
             pass
         self._tree_timer.stop()
