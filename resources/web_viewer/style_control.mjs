@@ -165,6 +165,17 @@ export class StyleControl {
     return false;
   }
 
+  // A rule's availability: its layer may be drawn as a QGIS image zoomed out
+  // (the image of all its rules).
+  ruleAvailableAt(rule, zoom) {
+    return this.availableAt(rule.componentIds, zoom) || this.imageAt(rule.layerId, zoom);
+  }
+
+  imageAt(layerId, zoom) {
+    return (this.layers.get(layerId)?.componentIds || [])
+      .some((id) => this.components.get(id)?.role === "image" && this.availableAt([id], zoom));
+  }
+
   // Eligibility predicate for the visible-polygon label helper: polygons of
   // hidden or filtered-out features get no label.
   eligibility(state) {

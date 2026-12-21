@@ -312,7 +312,8 @@ export class Draw {
     const need = this.mode === "area" ? 3 : 2;
     if ((this.mode === "line" || this.mode === "area") && this.points.length >= need) {
       const kind = this.mode;
-      this.add({ kind, coords: this.points.slice(), color: this.color, text: "" }, false);
+      // Full: the points stay (and the message), to undo something else first.
+      if (!this.add({ kind, coords: this.points.slice(), color: this.color, text: "" }, false)) return;
     }
     this.cancel();
   }
@@ -320,11 +321,12 @@ export class Draw {
   add(feature, keepMode = true) {
     if (this.features.length >= MAX_FEATURES || encodeDrawing([...this.features, feature]).length > MAX_LINK) {
       this.hint.textContent = t("draw.full");
-      return;
+      return false;
     }
     this.features.push(feature);
     if (keepMode) this.points = [];
     this.changed();
+    return true;
   }
 
   undo() {

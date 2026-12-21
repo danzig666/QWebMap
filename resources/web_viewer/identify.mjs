@@ -54,6 +54,12 @@ function element(tag, className, text) {
   return node;
 }
 
+// The filters a record can be checked against: a search or link record holds
+// the popup's fields only (missing in it says nothing about the feature).
+function known(filters, record) {
+  return Object.fromEntries(Object.entries(filters || {}).filter(([field]) => record && field in record));
+}
+
 export class Identify {
   constructor(ctx) {
     Object.assign(this, ctx); // map, manifest, maplibregl, control, state, lookup, viewer
@@ -184,7 +190,7 @@ export class Identify {
       box.append(show);
     } else if (layer && feature && !matchesFilters(layer, state.filters[layerId], feature.properties)) {
       box.append(element("p", "q2vt-note", t("popup.hiddenByFilter")));
-    } else if (layer && record && !feature && !matchesFilters(layer, state.filters[layerId], record.a)) {
+    } else if (layer && record && !feature && !matchesFilters(layer, known(state.filters[layerId], record.a), record.a)) {
       box.append(element("p", "q2vt-note", t("popup.hiddenByFilter")));
     }
     if (layer && layer.deepLinks && this.viewer.permalink) {

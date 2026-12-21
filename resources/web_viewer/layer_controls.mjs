@@ -242,7 +242,7 @@ export class LayerControls {
     }
     for (const [id, item] of this.nodes.rules) {
       const rule = this.control.rules.get(id);
-      mark(item, this.control.availableAt(rule.componentIds, zoom));
+      mark(item, this.control.ruleAvailableAt(rule, zoom));
     }
   }
 

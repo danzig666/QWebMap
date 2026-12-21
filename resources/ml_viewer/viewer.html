@@ -161,7 +161,7 @@ function parsePseudoDict(str) {
 
     for (const pair of str.split(',')) {
         const parts = pair.split(':');
-        if (parts.length < 2) continue;
+        if (parts.length < 2) return null;  // plain text in braces (a QGIS uuid())
 
         const key = parts[0].trim();
         const value = parts.slice(1).join(':').trim();

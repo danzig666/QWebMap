@@ -134,6 +134,12 @@ export class Basemap {
     if (!this.available) return;
     if (id !== "none" && !this.flavors.has(id) && !this.xyz.has(id)) id = "none";
     const token = (this.token = (this.token || 0) + 1);
+    // Its archive could not be opened when the page loaded: tried again.
+    if (this.flavors.has(id) && this.config.source && !this.map.getSource(SOURCE_ID)) {
+      this.opening ??= this.init().finally(() => { this.opening = null; });
+      await this.opening;
+      if (token !== this.token) return;
+    }
     const layers = id === "none" ? [] : this.xyz.has(id) ? this.xyzLayers(id) : await this.layers(id);
     if (token !== this.token) return;  // another basemap was chosen while this one loaded
     for (const layerId of this.layerIds) if (this.map.getLayer(layerId)) this.map.removeLayer(layerId);
