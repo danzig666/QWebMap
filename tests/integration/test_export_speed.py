@@ -760,3 +760,20 @@ def test_the_tiles_of_an_unreadable_merged_or_long_line_dataset_are_made_from_it
     gone = QgsVectorLayer(f"{tmp_path / 'gone' / name}.gpkg|layername={name}", name, "ogr")
     generator._merged_jobs(0, target, [gone], {name: (5, 6, False)}, "o", 80, 2)  # pylint: disable=protected-access
     generator._long_line_jobs(0, target, [gone], {name: (12, 13)}, {}, "o", 80, 2)  # pylint: disable=protected-access
+
+
+def test_a_single_part_keeps_bounds_with_an_area(plugin, tmp_path):
+    """One dataset of one point: its MBTiles was copied with bounds of no
+    width or height (QGIS 4.4 raised opening it), padded only when merged."""
+    from q2vt_plugin.src.core.tiles_generator import merge_mbtiles  # pylint: disable=import-error
+    part, out = str(tmp_path / "a.mbtiles"), str(tmp_path / "out.mbtiles")
+    with sqlite3.connect(part) as conn:
+        conn.execute("CREATE TABLE metadata (name text, value text)")
+        conn.execute("CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, tile_data blob)")
+        conn.execute("INSERT INTO metadata VALUES ('bounds', '19.0,47.0,19.0,47.0')")
+    merge_mbtiles([part], out, 0, 1)
+    with sqlite3.connect(out) as conn:
+        west, south, east, north = map(float, conn.execute(
+            "SELECT value FROM metadata WHERE name = 'bounds'").fetchone()[0].split(","))
+    assert east > west and north > south
+    assert (west + east) / 2 == pytest.approx(19) and (south + north) / 2 == pytest.approx(47)
