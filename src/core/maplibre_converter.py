@@ -5719,6 +5719,9 @@ class QgisMapLibreStyleExporter:
             for bucket, rgba in enumerate(values[1:], start=1):
                 expression += [bucket, rgba]
             return expression + [values[0]]
+        prop = style.symbol().dataDefinedProperties().property(_SYMBOL_OPACITY_KEY)
+        if prop is not None and prop.isActive():
+            spec = dict(spec, opacity=self._symbol_opacity(style.symbol()))
         if spec.get("caps"):
             layer_def = self._base_layer_def(
                 "line", style.styleName(), style.layerName(), self.source_name,

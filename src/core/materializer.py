@@ -1284,6 +1284,10 @@ class SymbolMaterializer:
                 line.setCustomDashPatternUnit(unit)
                 line.setCustomDashPatternMapUnitScale(layer.widthMapUnitScale())
 
+        for key in (P.PropertyStrokeWidth, P.PropertyOffset):  # the static ones (reported above)
+            if props.isActive(key):
+                line.setDataDefinedProperty(key, QgsProperty())
+
         def report_line(where: str):
             if mixed or offset > 0:
                 self._report("Q2VT_SYMBOL_APPROXIMATE",
@@ -1306,8 +1310,7 @@ class SymbolMaterializer:
                                         layer.color(), Qt.PenStyle.NoPen)
         if props.isActive(P.PropertyStrokeColor):
             fill.setDataDefinedProperty(P.PropertyFillColor, QgsProperty(props.property(P.PropertyStrokeColor)))
-        symbol = QgsFillSymbol([fill])
-        symbol.setOpacity(flat_rule.rule.symbol().opacity())
+        symbol = inherit_opacity(flat_rule.rule.symbol(), QgsFillSymbol([fill]))
         join = {Qt.PenJoinStyle.BevelJoin: "bevel", Qt.PenJoinStyle.RoundJoin: "round"}.get(
             layer.penJoinStyle(), "miter")
 
@@ -1818,8 +1821,7 @@ class SymbolMaterializer:
         for key in (P.PropertyFillColor, P.PropertyStrokeColor, P.PropertyStrokeWidth):
             if props.isActive(key):
                 fill.setDataDefinedProperty(key, QgsProperty(props.property(key)))
-        symbol = QgsFillSymbol([fill])
-        symbol.setOpacity(flat_rule.rule.symbol().opacity())
+        symbol = inherit_opacity(flat_rule.rule.symbol(), QgsFillSymbol([fill]))
         recipe = mat.glyph_recipe(wkt, angle, self.project_crs or crs_ref(flat_rule.layer.crs()))
         return [self._with_symbol(flat_rule, symbol, 2, 3, recipe)]
 
@@ -1834,7 +1836,7 @@ class SymbolMaterializer:
         centroid fill's marker) as its shape around the point, from the zoom
         where it reaches LARGE_MARKER_PX; a sprite below that zoom."""
         from qgis.core import QgsFillSymbol, QgsSimpleFillSymbolLayer  # pylint: disable=import-outside-toplevel
-        anchor, all_parts, opacity = "", True, flat_rule.rule.symbol().opacity()
+        anchor, all_parts, marker = "", True, None
         marker_layer = layer
         if layer.layerType() == "CentroidFill":
             marker = layer.subSymbol()
@@ -1846,7 +1848,6 @@ class SymbolMaterializer:
             marker_layer = marker.symbolLayer(0)
             anchor = "surface" if layer.pointOnSurface() else "centroid"
             all_parts = bool(layer.pointOnAllParts())
-            opacity *= marker.opacity()
         elif flat_rule.get_attr("g") != 0:
             return None
         if marker_layer.layerType() != "SimpleMarker" or \
@@ -1899,12 +1900,11 @@ class SymbolMaterializer:
         if marker_layer.color().alpha() > 0:
             area = QgsSimpleFillSymbolLayer(marker_layer.color())
             area.setStrokeStyle(Qt.PenStyle.NoPen)
-            symbol = QgsFillSymbol([area])
-            symbol.setOpacity(opacity)
+            symbol = inherit_opacity(flat_rule.rule.symbol(), inherit_opacity(marker, QgsFillSymbol([area])))
             shapes.append(self._with_symbol(flat_rule, symbol, 2, 3, recipe))
         if marker_layer.strokeStyle() != Qt.PenStyle.NoPen and marker_layer.strokeColor().alpha() > 0:
-            symbol = QgsLineSymbol([self._fill_stroke_as_line(fill)])
-            symbol.setOpacity(opacity)
+            symbol = inherit_opacity(flat_rule.rule.symbol(), inherit_opacity(
+                marker, QgsLineSymbol([self._fill_stroke_as_line(fill)])))
             shapes.append(self._with_symbol(flat_rule, symbol, 1, 4, recipe))
         if not shapes:
             return None
@@ -3409,7 +3409,7 @@ class SymbolMaterializer:
         if other:
             self._report("Q2VT_UNSUPPORTED_EFFECT",
                          f"Paint effects {', '.join(sorted(set(other)))} are not drawn.", flat_rule)
-        opacity = flat_rule.rule.symbol().opacity()
+        parent = flat_rule.rule.symbol()
         width_px = width_mm * 96.0 / 25.4
         world = 2 * math.pi * 6378137.0
         # Geometry grid of the last tiles (4096 units per 512 px tile, 8192
@@ -3436,28 +3436,26 @@ class SymbolMaterializer:
             reach = fx.outer_extent_px(layer, to_px)
             tolerance_px = max(0.5, reach / 8.0)
             for rule, tolerance in zoom_rules(tolerance_px):
-                symbol = QgsLineSymbol([fx.with_effects(layer, fx.OUTER_EFFECTS)])
-                symbol.setOpacity(opacity)
+                symbol = inherit_opacity(parent, QgsLineSymbol([fx.with_effects(layer, fx.OUTER_EFFECTS)]))
                 derived = self._with_symbol(rule, symbol, 1, 1, mat.Recipe(
                     "simplified", params=(("tolerance", tolerance),)))
                 derived.effect_role = "outer"
                 rules.append(derived)
         spec = fx.inner_effect_spec(layer, width_px) if inner else None
         if spec is None:  # inner effects draw the whole line (their ends layer)
-            symbol = QgsLineSymbol([fx.with_effects(layer, ())])
-            symbol.setOpacity(opacity)
+            symbol = inherit_opacity(parent, QgsLineSymbol([fx.with_effects(layer, ())]))
             main = self._with_symbol(flat_rule, symbol, 1, 2)
             main.effect_role = "none"
             rules.append(main)
         else:
-            spec["opacity"] = opacity
+            spec["opacity"] = parent.opacity()  # (a data-defined one: read from the strips' symbol)
             spec["cap"] = {Qt.PenCapStyle.FlatCap: "butt", Qt.PenCapStyle.SquareCap: "square"
                            }.get(layer.penCapStyle(), "round")
             # The direction is taken over one line width at the zoom (a line
             # zigzagging within its own width is shaded as QGIS shades it: as
             # a straight band).
             for rule, window in zoom_rules(width_px):
-                symbol = QgsLineSymbol([fx.with_effects(layer, ())])
+                symbol = inherit_opacity(parent, QgsLineSymbol([fx.with_effects(layer, ())]))
                 strips = self._with_symbol(rule, symbol, 1, 3, mat.Recipe(
                     "direction_runs", params=(("buckets", spec["buckets"]), ("window", window))))
                 strips.inner_effect = spec
@@ -3782,6 +3780,7 @@ class SymbolMaterializer:
             line.setPenJoinStyle(Qt.PenJoinStyle.RoundJoin)
             symbol = QgsLineSymbol([line])
             symbol.setOpacity(opacity)
+            inherit_opacity(rule.rule.symbol(), symbol)
             out.append(self._with_symbol(rule, symbol, 1, 1, body_recipe))
         shapes = {0: QgsEllipseSymbolLayer.Shape.Triangle,
                   1: QgsEllipseSymbolLayer.Shape.RightHalfTriangle,
@@ -3813,6 +3812,7 @@ class SymbolMaterializer:
                 mat.marker_rotation_expression(90.0)))
             symbol = QgsMarkerSymbol([head])
             symbol.setOpacity(opacity)
+            inherit_opacity(rule.rule.symbol(), symbol)
             recipe = head_recipe if backward is None else mat.Recipe(
                 head_recipe.kind, params=head_recipe.params + (("backward", backward),))
             out.append(self._with_symbol(rule, symbol, 0, 1, recipe))
@@ -4229,8 +4229,7 @@ class SymbolMaterializer:
                                             ramp.color(1.0), Qt.PenStyle.NoPen)
             fill.setOffset(layer.offset())
             fill.setOffsetUnit(layer.offsetUnit())
-            symbol = QgsFillSymbol([fill])
-            symbol.setOpacity(flat_rule.rule.symbol().opacity())
+            symbol = inherit_opacity(flat_rule.rule.symbol(), QgsFillSymbol([fill]))
             rules.append(self._with_symbol(inner, symbol, 2, 1))
             # A limit of the overzoomed tiles (bands under one unit of their
             # grid cannot be drawn), not of the conversion: noted, not a loss
