@@ -1,8 +1,9 @@
 """Expressions are evaluated with QGIS semantics on the source layer."""
 
 import pytest
-from qgis.core import (QgsFeature, QgsField, QgsFillSymbol, QgsGeometry, QgsMarkerSymbol,
-                       QgsPalLayerSettings, QgsProcessingFeedback, QgsProject, QgsProperty,
+from qgis.core import (QgsEditorWidgetSetup, QgsExpression, QgsExpressionContext, QgsExpressionContextUtils,
+                       QgsFeature, QgsField, QgsFillSymbol, QgsGeometry, QgsMarkerSymbol,
+                       QgsRuleBasedRenderer, QgsVectorFileWriter, QgsPalLayerSettings, QgsProcessingFeedback, QgsProject, QgsProperty,
                        QgsRectangle, QgsSingleSymbolRenderer, QgsSymbolLayer, QgsTextFormat,
                        QgsVectorLayer, QgsVectorLayerSimpleLabeling, QgsCoordinateReferenceSystem,
                        QgsCoordinateTransform)
@@ -233,3 +234,116 @@ def test_an_expression_failing_on_one_feature_does_not_drop_the_layer(tmp_path, 
     assert len(values) == 3 and sizes == pytest.approx([3.9, 6.5]), values
     labels = [l for l, r in zip(layers, rules) if r.get_attr("t") == 1]
     assert sorted(str(f["q2vt_label"]) for f in labels[0].getFeatures()) == ["a 6", "c 10"]
+
+
+# -- $id, represent_value() ---------------------------------------------------
+
+def _labelled(layer, expression):
+    layer.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol.createSimple({"color": "red"})))
+    settings = QgsPalLayerSettings()
+    settings.fieldName, settings.isExpression = expression, True
+    settings.setFormat(QgsTextFormat())
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    layer.setLabelsEnabled(True)
+    return layer
+
+
+def _zones(tmp_path, source):
+    """The zoning squares with ids that are not 1..n: a GeoPackage whose
+    first feature was deleted, a shapefile (from 0), or unsaved edits."""
+    layer = zoning_layer(path=str(tmp_path / "z.gpkg"))
+    if source == "shapefile":
+        options = QgsVectorFileWriter.SaveVectorOptions()
+        options.driverName = "ESRI Shapefile"
+        QgsVectorFileWriter.writeAsVectorFormatV3(layer, str(tmp_path / "z.shp"),
+                                                  QgsProject.instance().transformContext(), options)
+        return QgsVectorLayer(str(tmp_path / "z.shp"), "z", "ogr")
+    layer.startEditing()
+    layer.deleteFeature(1)
+    if source == "gpkg":
+        assert layer.commitChanges()
+    return layer
+
+
+@pytest.mark.parametrize("source", ["gpkg", "shapefile", "unsaved"])
+@pytest.mark.parametrize("name", ["$id", "@id"])
+def test_feature_ids_are_those_of_the_source(tmp_path, plugin, source, name):
+    """The export's copies number their features anew: a rule "$id = 2" drew
+    another feature and labels showed the copy's ids."""
+    layer = _labelled(_zones(tmp_path, source), f"\"id\" || ':' || {name} || ' $id'")
+    root = QgsRuleBasedRenderer.Rule(None)
+    root.appendChild(QgsRuleBasedRenderer.Rule(QgsFillSymbol.createSimple({"color": "red"}),
+                                               filterExp=f"{name} = 2"))
+    layer.setRenderer(QgsRuleBasedRenderer(root))
+    try:
+        ids = {f["id"]: f.id() for f in layer.getFeatures()}
+        two = QgsGeometry(next(f for f in layer.getFeatures() if f.id() == 2).geometry())
+        layers, _rules = _export(tmp_path, layer, QgsRectangle(2119000, 6019000, 2123000, 6023000))
+        labels = [[f["q2vt_label"] for f in out.getFeatures()] for out in layers if "q2vt_label" in out.fields().names()]
+        fills = [[f.geometry() for f in out.getFeatures()] for out in layers if "q2vt_label" not in out.fields().names()]
+        # (QGIS labels only what the renderer draws.)
+        assert labels == [[f"{key}:2 $id" for key, fid in ids.items() if fid == 2]]
+        assert [len(drawn) for drawn in fills] == [1]
+        assert two.boundingBox().buffered(1).contains(fills[0][0].boundingBox())
+        assert not any("source_id" in name for out in layers for name in out.fields().names())
+    finally:
+        if layer.isEditable():
+            layer.rollBack()
+
+
+def test_enabled_by_the_feature_id_filters_features(tmp_path, plugin):
+    """"Enable symbol layer" of "$id = 2": no column and no variable is
+    read, so it was taken for a constant and every feature drawn."""
+    layer = zoning_layer(path=str(tmp_path / "z.gpkg"))
+    symbol = QgsMarkerSymbol.createSimple({"name": "circle", "size": "3"})
+    symbol.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.Property.PropertyLayerEnabled,
+                                                 QgsProperty.fromExpression("$id = 2"))
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    layers, _ = _export(tmp_path, layer, QgsRectangle(2119000, 6019000, 2123000, 6023000))
+    assert [out.featureCount() for out in layers] == [1]
+
+
+@pytest.mark.parametrize("expression, expected", [
+    ("$id", "S"), ("@id + 1", "S + 1"), ("$ID", "S"),
+    ("'$id' || \"$id\" || $id", "'$id' || \"$id\" || S"),
+    ("$id -- the $id\n + 1", "S -- the $id\n + 1"),
+    ("@identity + $idx", "@identity + $idx"),
+    ("aggregate('a', 'sum', $id, $id > (1)) + $id", "aggregate('a', 'sum', $id, $id > (1)) + S"),
+    ("my_aggregate($id)", "my_aggregate(S)"),
+])
+def test_only_the_features_own_id_is_replaced(expression, expected):
+    from fidelity.qgis_expr import bind_feature_id
+    assert bind_feature_id(expression, "S") == expected
+
+
+@pytest.mark.parametrize("call", ["represent_value(\"zone\")", "represent_value(\"zone\", 'zone')"])
+def test_represent_value_writes_the_descriptions(tmp_path, plugin, call):
+    """The export's copies have no form settings: labels showed the stored
+    code instead of the value map's description."""
+    layer = _labelled(zoning_layer(path=str(tmp_path / "z.gpkg")), f"\"id\" || ' ' || coalesce({call}, '-')")
+    layer.setEditorWidgetSetup(layer.fields().indexOf("zone"), QgsEditorWidgetSetup(
+        "ValueMap", {"map": [{"Kertváros": "K1"}, {"O'Neil's": "K2"}]}))
+    context = QgsExpressionContext(QgsExpressionContextUtils.globalProjectLayerScopes(layer))
+    expression, expected = QgsExpression(layer.labeling().settings().fieldName), []
+    for feature in layer.getFeatures():
+        context.setFeature(feature)
+        expected.append(expression.evaluate(context))
+    assert "A Kertváros" in expected and "B O'Neil's" in expected
+    assert _labels(tmp_path, layer) == sorted(expected)
+
+
+def test_represent_value_of_too_many_values_is_reported(tmp_path, plugin, monkeypatch):
+    from q2vt_plugin.src.core.rules_exporter import RulesExporter
+    from q2vt_plugin.src.core.rules_flattener import RulesFlattener
+    from fidelity.diagnostics import DiagnosticCollector
+    monkeypatch.setattr(RulesExporter, "_MAX_REPRESENTED", 2)
+    layer = _labelled(zoning_layer(path=str(tmp_path / "z.gpkg")), "represent_value(\"zone\")")
+    layer.setEditorWidgetSetup(layer.fields().indexOf("zone"),
+                               QgsEditorWidgetSetup("ValueMap", {"map": [{"Kertváros": "K1"}]}))
+    reset_project(layer)
+    diags = DiagnosticCollector()
+    rules = RulesFlattener(0, 22, str(tmp_path), QgsProcessingFeedback(), diags).flatten_all_rules()
+    (tmp_path / "utils").mkdir()
+    RulesExporter(rules, QgsRectangle(2119000, 6019000, 2123000, 6023000), 0, 22, str(tmp_path / "utils"), 0,
+                  QgsProcessingFeedback(), diagnostics=diags).export()
+    assert any("represent_value" in d.message for d in diags.items)

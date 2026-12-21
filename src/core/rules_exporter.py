@@ -101,6 +101,8 @@ from qgis.core import (
     QgsExpression,
     QgsExpressionContextScope,
     QgsExpressionContextUtils,
+    QgsExpressionNodeColumnRef,
+    QgsExpressionNodeFunction,
     QgsProcessingContext,
     QgsProcessingFeedback,
     QgsProcessingException,
@@ -139,8 +141,8 @@ from . import marker_points
 from .fidelity.diagnostics import DiagnosticCollector, Severity
 from .fidelity import feature_order as fo
 from .fidelity import label_case
-from .fidelity.qgis_expr import (bind_geometry, enclosed, in_layer_crs,
-                                 uses_map_scale, with_map_scale, with_variable)
+from .fidelity.qgis_expr import (OTHER_LAYER_FUNCTIONS, bind_feature_id, bind_geometry, enclosed,
+                                 function_calls, in_layer_crs, uses_map_scale, with_map_scale, with_variable)
 from .fidelity import zoom as fidelity_zoom
 from .fidelity import map_view
 from .fidelity import html_labels
@@ -167,6 +169,11 @@ def _polygonal(geometry):
 
 def _enum_value(value) -> int:
     return int(getattr(value, "value", value))
+
+
+def _is_null(value) -> bool:
+    """None, or a typed null as PyQGIS hands it over (a QVariant)."""
+    return value is None or (hasattr(value, "isNull") and value.isNull())
 
 
 def _file_id(layer_id: str) -> str:
@@ -280,6 +287,10 @@ LABEL_ANCHOR_MARKER = "q2vt:label-anchor"
 # The single part of a feature a visible-label polygon / line is (unique per
 # part; read by resources/ml_viewer/visible_labels.mjs).
 PART_FIELD = "q2vt_part"
+# The feature id of the layer's source ($id, @id), kept while the export
+# copies number the features anew; never written to the tiles.
+SOURCE_ID_FIELD = f"{_FIELD_PREFIX}_source_id"
+_SOURCE_ID = f'to_int("{SOURCE_ID_FIELD}")'
 _POLE = "pole_of_inaccessibility($geometry, 0.2)"
 LABEL_ANCHOR_FIELDS = [
     (6, f"round(x({_POLE}), 2)", "q2vt_pole_x"),
@@ -335,6 +346,10 @@ class _SourceSnapshot:
     # The copy already holds FEATURE_KEY_FIELD, computed on the project's
     # layer (the copy numbers its features anew: $id differs).
     key_in_copy: bool = False
+    # An expression of the layer reads $id / @id: the source's feature ids
+    # are kept in SOURCE_ID_FIELD, unless the copy already holds them.
+    source_ids: bool = False
+    ids_in_copy: bool = False
     # The data source encoding set in QGIS (a Shapefile without .cpg): not
     # part of the URI, a reopened layer would read the default.
     encoding: str = ""
@@ -595,6 +610,10 @@ class RulesExporter:
         # Layers whose base layer numbers the parts of each feature (those
         # exported for viewer-placed labels, PART_FIELD).
         self._part_layers: set = set()
+        # Layers with an expression that reads $id / @id (_bind_source_values),
+        # and what represent_value() calls became, per (layer, call).
+        self._id_layers: set = set()
+        self._represented: Dict[Tuple[str, str], Optional[str]] = {}
         # QgsRectangle is a value type — safe to share across threads.
         self.extent = extent
         self.include_required_fields_only = include_required_fields_only
@@ -781,38 +800,6 @@ class RulesExporter:
         for r in self.flattened_rules:
             rules_by_dataset.setdefault(r.output_dataset, []).append(r)
 
-        # Snapshot unique sources.
-        sources: Dict[str, _SourceSnapshot] = {}
-        for r in self.flattened_rules:
-            lid = r.layer.id()
-            if lid in sources:
-                continue
-            source_uri, provider = r.layer.source(), r.layer.providerType()
-            fingerprint = export_cache.source_fingerprint(provider, source_uri) \
-                if self.cache else None
-            key_uri = ""
-            reason = self._snapshot_reason(r.layer)
-            if reason:
-                # Reopening the URI would lose data the project shows (see
-                # _snapshot_reason): its features are copied here, on the
-                # caller thread, as QGIS has them.
-                key_uri = f"{reason}:{self._stable_source(source_uri)}"
-                source_uri, fingerprint = self._memory_snapshot(r.layer, self.feature_keys.get(lid, ""))
-                provider = "ogr"
-            sources[lid] = _SourceSnapshot(
-                layer_id=lid,
-                name=r.layer.name(),
-                source_uri=source_uri,
-                provider=provider,
-                order_by=self._order_by(r.layer),
-                crs_wkt=r.layer.crs().toWkt(),
-                feature_key=self.feature_keys.get(lid, ""),
-                data_fingerprint=fingerprint if self.cache else None,
-                key_uri=key_uri,
-                key_in_copy=bool(reason and self.feature_keys.get(lid)),
-                encoding=self._encoding(r.layer) if provider == "ogr" and not reason else "",
-            )
-
         # Snapshot rule groups.
         rule_groups: List[_RuleGroupSnapshot] = []
         for output_dataset, flat_rules in rules_by_dataset.items():
@@ -885,13 +872,13 @@ class RulesExporter:
                 *(expr for _, expr, _ in expr_fields)])
             # The layer's variables (@layer_name, its own ones): Processing
             # would give the temporary input layer's.
-            bind = functools.partial(self._with_layer_variables, layer=primary.layer)
+            bind = functools.partial(self._bind_source_values, layer=primary.layer)
             filter_expression, geom_expr, pre_generator, base_filter = (
                 bind(filter_expression), bind(geom_expr), bind(pre_generator), bind(base_filter))
             expr_fields, part_fields, generated_fields = (
                 [(ftype, bind(expr), name) for ftype, expr, name in fields]
                 for fields in (expr_fields, part_fields, generated_fields))
-            recipe = self._templated_recipe(primary, layer_crs, bind)
+            recipe = self._bound_recipe(self._templated_recipe(primary, layer_crs, bind), primary.layer)
 
             rule_groups.append(_RuleGroupSnapshot(
                 output_dataset=primary.output_dataset,
@@ -928,6 +915,44 @@ class RulesExporter:
                 rule_groups.append(self._visible_polygon_group(rule_groups[-1], primary))
             elif getattr(primary, "line_label_midpoint", False) and primary.get_attr("t") == 1:
                 rule_groups.append(self._visible_line_group(rule_groups[-1], primary))
+
+        # Snapshot unique sources (after the groups: these tell which layers'
+        # copies need the source's feature ids).
+        sources: Dict[str, _SourceSnapshot] = {}
+        for r in self.flattened_rules:
+            lid = r.layer.id()
+            if lid in sources:
+                continue
+            source_uri, provider = r.layer.source(), r.layer.providerType()
+            order_by = tuple((self._bind_source_values(text, r.layer), *order)
+                             for text, *order in self._order_by(r.layer))
+            fingerprint = export_cache.source_fingerprint(provider, source_uri) \
+                if self.cache else None
+            key_uri = ""
+            reason = self._snapshot_reason(r.layer)
+            if reason:
+                # Reopening the URI would lose data the project shows (see
+                # _snapshot_reason): its features are copied here, on the
+                # caller thread, as QGIS has them.
+                key_uri = f"{reason}:{self._stable_source(source_uri)}"
+                source_uri, fingerprint = self._memory_snapshot(
+                    r.layer, self.feature_keys.get(lid, ""), lid in self._id_layers)
+                provider = "ogr"
+            sources[lid] = _SourceSnapshot(
+                layer_id=lid,
+                name=r.layer.name(),
+                source_uri=source_uri,
+                provider=provider,
+                order_by=order_by,
+                crs_wkt=r.layer.crs().toWkt(),
+                feature_key=self.feature_keys.get(lid, ""),
+                data_fingerprint=fingerprint if self.cache else None,
+                key_uri=key_uri,
+                key_in_copy=bool(reason and self.feature_keys.get(lid)),
+                source_ids=lid in self._id_layers,
+                ids_in_copy=bool(reason),
+                encoding=self._encoding(r.layer) if provider == "ogr" and not reason else "",
+            )
 
         self._flush_view_reports()
         return sources, self._host_visible_polygons(rule_groups)
@@ -1090,6 +1115,106 @@ class RulesExporter:
             return "fields"
         return ""
 
+    def _bind_source_values(self, expression, layer):
+        """``expression`` with what only the project's layer knows: its
+        variables (_with_layer_variables), the ids of its features (the
+        export's copies number them anew: a rule "$id = 2" drew another
+        feature) and the descriptions its fields' value maps and relations
+        show (represent_value())."""
+        return self._bind_ids(self._with_layer_variables(expression, layer), layer)
+
+    def _bind_ids(self, expression, layer):
+        """The part of _bind_source_values that every expression of a recipe
+        gets, too."""
+        if not expression or not isinstance(expression, str):
+            return expression
+        if "represent_value" in expression.lower():
+            expression = self._with_represented_values(expression, layer)
+        bound = bind_feature_id(expression, _SOURCE_ID)
+        if bound != expression:
+            self._id_layers.add(layer.id())
+        return bound
+
+    def _bound_recipe(self, recipe: Optional[Recipe], layer) -> Optional[Recipe]:
+        """``recipe`` with _bind_ids applied to every expression in its parameters."""
+        def bound(value):
+            if isinstance(value, tuple):
+                return tuple(bound(item) for item in value)
+            return self._bind_ids(value, layer)
+        if recipe is None:
+            return None
+        params = bound(recipe.params)
+        return recipe if params == recipe.params else Recipe(recipe.kind, recipe.placements, params)
+
+    # Distinct values of a field up to which represent_value() of it becomes a
+    # table of value -> description in the expression.
+    _MAX_REPRESENTED = 2000
+
+    def _with_represented_values(self, expression: str, layer) -> str:
+        """``represent_value("code")`` as a table of the field's values and
+        the descriptions its form widget (value map, value relation...)
+        shows for them, evaluated here on the project's layer: the export's
+        copies have no widget settings, and the raw code was written."""
+        others = function_calls(expression, OTHER_LAYER_FUNCTIONS)
+        for start, end in reversed(function_calls(expression, ("represent_value",))):
+            if any(low <= start < high for low, high in others):
+                continue
+            call = expression[start:end]
+            key = (layer.id(), call)
+            if key not in self._represented:
+                self._represented[key] = self._represented_table(call, layer)
+            table = self._represented[key]
+            if table is not None:
+                expression = expression[:start] + table + expression[end:]
+        return expression
+
+    def _represented_table(self, call: str, layer) -> Optional[str]:
+        """What replaces one ``represent_value(...)`` call; None: left as it is."""
+        parsed = QgsExpression(call)
+        node = parsed.rootNode()
+        if parsed.hasParserError() or not isinstance(node, QgsExpressionNodeFunction):
+            return None
+        args = node.args().list()
+        if not args:
+            return None
+        name = QgsExpression(args[1].dump()).evaluate() if len(args) > 1 else None
+        if _is_null(name) and isinstance(args[0], QgsExpressionNodeColumnRef):  # (left out: NULL)
+            name = args[0].name()
+        fields = layer.fields()
+        index = fields.lookupField(name) if isinstance(name, str) else -1
+        if index < 0 or fields.at(index).editorWidgetSetup().type() in ("", "TextEdit"):
+            return None  # no widget of its own: the plain value, as in the copy
+        values = layer.uniqueValues(index, self._MAX_REPRESENTED + 1)
+        if len(values) > self._MAX_REPRESENTED:  # (NULL counts: the list may be cut)
+            self.diagnostics.add(
+                "Q2VT_EXPR_INVALID",
+                f"Layer '{layer.name()}': {call} reads a field of more than {self._MAX_REPRESENTED} "
+                "different values; the stored values are used, not their descriptions.",
+                layer_id=layer.id(), detail=call)
+            return None
+        context = QgsExpressionContext(QgsExpressionContextUtils.globalProjectLayerScopes(layer))
+        shown = QgsExpression(f"represent_value({QgsExpression.quotedColumnRef(fields.at(index).name())})")
+        shown.prepare(context)
+
+        def description(value) -> str:
+            feature = QgsFeature(fields)
+            feature.setAttribute(index, value)
+            context.setFeature(feature)
+            result = shown.evaluate(context)
+            return "NULL" if _is_null(result) else QgsExpression.quotedValue(str(result))
+        # Keys written as the expression engine writes the value it looks up.
+        text = QgsExpression("to_string(@q2vt_value)")
+        pairs = []
+        keys = QgsExpressionContext([QgsExpressionContextScope()])
+        for value in sorted((value for value in values if not _is_null(value)), key=str):
+            keys.lastScope().setVariable("q2vt_value", value)
+            pairs.append(f"{QgsExpression.quotedString(str(text.evaluate(keys)))}, {description(value)}")
+            if isinstance(value, bool):  # (the copies hold it as 1 or 0)
+                pairs.append(f"'{int(value)}', {description(value)}")
+        value = args[0].dump()
+        table = f"map_get(map({', '.join(pairs)}), to_string({value}))" if pairs else "NULL"
+        return f"if({enclosed(value)} IS NULL, {description(None)}, {table})"
+
     @staticmethod
     def _with_layer_variables(expression, layer):
         """``expression`` with the layer-scope variables it reads bound to the
@@ -1122,12 +1247,14 @@ class RulesExporter:
         content digest tells whether its features changed)."""
         return re.sub(r"[&?]uid=\{[^}]*\}", "", uri)
 
-    def _memory_snapshot(self, layer, feature_key: str = "") -> Tuple[str, Optional[str]]:
+    def _memory_snapshot(self, layer, feature_key: str = "",
+                         source_ids: bool = False) -> Tuple[str, Optional[str]]:
         """Caller thread: the layer's features as the project has them
         (joined and virtual fields, unsaved edits) in a GeoPackage, and a
         fingerprint of its content for the export cache. The copy numbers
         its features anew, so the publishing key (``feature_key``, may read
-        ``$id``) is computed here, on the project's layer."""
+        ``$id``) is computed here, on the project's layer, and the layer's
+        own feature ids are kept if an expression reads them (``source_ids``)."""
         import hashlib  # pylint: disable=import-outside-toplevel
         path = join(self.utils_dir, f"memory_{_file_id(layer.id())}.gpkg")
         _removed(path)  # (one left open: the writer reports it)
@@ -1151,6 +1278,8 @@ class RulesExporter:
             context = QgsExpressionContext(QgsExpressionContextUtils.globalProjectLayerScopes(layer))
             key = QgsExpression(feature_key)
             key.prepare(context)
+        if source_ids:
+            fields.append(QgsField(SOURCE_ID_FIELD, QVariant.Double))
         writer = QgsVectorFileWriter.create(path, fields, layer.wkbType(), layer.crs(),
                                             QgsProject.instance().transformContext(), options)
         complete = writer.hasError() == QgsVectorFileWriter.NoError
@@ -1174,6 +1303,8 @@ class RulesExporter:
                 # As publishing.qgis_model.collect_records computes it.
                 values.append(None if value is None or (hasattr(value, "isNull") and value.isNull())
                               else str(value))
+            if source_ids:
+                values.append(float(feature.id()))
             out = QgsFeature(fields)
             out.setGeometry(feature.geometry())
             out.setAttributes(values)
@@ -1204,7 +1335,7 @@ class RulesExporter:
         return True
 
     @staticmethod
-    def _add_order_field(path: str, order_by) -> None:
+    def _add_order_field(path: str, order_by, context: Optional[QgsExpressionContext] = None) -> None:
         """Store each feature's QGIS drawing rank in ``ORDER_FIELD``.
 
         The rank comes from iterating the (source-CRS) copy with the
@@ -1217,6 +1348,8 @@ class RulesExporter:
         clauses = [QgsFeatureRequest.OrderByClause(expr, asc, nulls)
                    for expr, asc, nulls in order_by]
         request = QgsFeatureRequest().setOrderBy(QgsFeatureRequest.OrderBy(clauses))
+        if context is not None:  # the project's variables (the layer's are bound)
+            request.setExpressionContext(context)
         if not any(QgsExpression(expr).needsGeometry() for expr, _, _ in order_by):
             request.setFlags(QgsFeatureRequest.Flag.NoGeometry)  # ($area etc. need it)
         ranks = [feature.id() for feature in layer.getFeatures(request)]
@@ -1283,11 +1416,20 @@ class RulesExporter:
             # in one shot. Published layers first get their stable
             # feature key, computed on the source (provider FIDs and
             # attributes as the project has them).
-            source = layer
-            if src.feature_key and not src.key_in_copy:
+            source, feature_key = layer, src.feature_key
+            if src.source_ids and not src.ids_in_copy:
+                # First: every step numbers the features anew (the key may
+                # read $id too).
                 source = self._run_alg_safe(
-                    "fieldcalculator", "native", INPUT=layer, FIELD_NAME=FEATURE_KEY_FIELD,
-                    FIELD_TYPE=2, FIELD_LENGTH=0, FORMULA=src.feature_key)
+                    "fieldcalculator", "native", INPUT=layer, FIELD_NAME=SOURCE_ID_FIELD,
+                    FIELD_TYPE=0, FIELD_LENGTH=0, FIELD_PRECISION=0, FORMULA="$id",
+                    OUTPUT=self._temp_path("source_id", _TEMP_LAYER_FORMAT))
+                feature_key = bind_feature_id(feature_key, _SOURCE_ID)
+            if feature_key and not src.key_in_copy:
+                source = self._run_alg_safe(
+                    "fieldcalculator", "native", INPUT=source, FIELD_NAME=FEATURE_KEY_FIELD,
+                    FIELD_TYPE=2, FIELD_LENGTH=0, FORMULA=feature_key,
+                    OUTPUT=self._temp_path("feature_key", _TEMP_LAYER_FORMAT))
             if src.needs_serial_read:
                 with self._serial_read_lock:
                     self._run_alg_safe(
@@ -1300,7 +1442,7 @@ class RulesExporter:
                     INPUT=source, METHOD=0, OUTPUT=out_path,
                 )
             if src.order_by:
-                self._add_order_field(out_path, src.order_by)
+                self._add_order_field(out_path, src.order_by, self._worker_expression_context())
             self._spent(src.layer_id, began)
             return out_path
         except _Cancelled:
@@ -3771,7 +3913,7 @@ class RulesExporter:
                 # later column took its neighbour's value.
                 taken = {name.lower() for _, _, name in mapping}
                 for f in tmp.fields():
-                    if 'ogc_fid' not in f.name().lower() and f.name() != PART_FIELD \
+                    if 'ogc_fid' not in f.name().lower() and f.name() not in (PART_FIELD, SOURCE_ID_FIELD) \
                             and f.name().lower() not in taken:
                         mapping.append((f.type(), QgsExpression.quotedColumnRef(f.name()), f.name()))
 
@@ -5769,9 +5911,9 @@ class RulesExporter:
                     fut.cancel()
                 return
 
-    def _temp_path(self, prefix: str = "temp") -> str:
+    def _temp_path(self, prefix: str = "temp", extension: str = _TEMP_RULE_FORMAT) -> str:
         """Allocate a tracked temp path inside utils_dir."""
-        p = join(self.utils_dir, f"{prefix}_{uuid4().hex}.{_TEMP_RULE_FORMAT}")
+        p = join(self.utils_dir, f"{prefix}_{uuid4().hex}.{extension}")
         with self._temp_files_lock:
             self._temp_files.add(p)
         owned = getattr(self._owned, "paths", None)

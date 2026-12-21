@@ -61,7 +61,7 @@ from .fidelity import expressions as ex
 from .fidelity import zoom as fidelity_zoom
 from .fidelity import map_view
 from .fidelity.units import MERCATOR_UNITS_PER_DEGREE, LengthConverter
-from .fidelity.qgis_expr import (SCALE_VARIABLES, and_filters, enabled_condition, enclosed,
+from .fidelity.qgis_expr import (OTHER_LAYER_FUNCTIONS, SCALE_VARIABLES, and_filters, enabled_condition, enclosed,
                                  map_scale_reads, scale_thresholds, substitute_geometry,
                                  uses_map_scale, with_map_scale)
 from .fidelity.materialize import coerce_to_symbol_type
@@ -122,15 +122,7 @@ def _drop_inactive_properties(element) -> None:
         option.parentNode().removeChild(option)
 
 
-# Functions evaluating their arguments on another layer's features: the
-# columns there are that layer's (aggregate('other', 'sum', "pop")).
-_OTHER_LAYER_FUNCTIONS = frozenset({
-    "aggregate", "relation_aggregate", "overlay_contains", "overlay_crosses",
-    "overlay_disjoint", "overlay_equals", "overlay_intersects", "overlay_nearest",
-    "overlay_touches", "overlay_within"})
-
-
-def _own_columns(node) -> set:
+def own_columns(node) -> set:
     """The columns of the evaluated layer an expression node reads
     (QgsExpression.referencedColumns also lists those read on another
     layer's features)."""
@@ -141,7 +133,7 @@ def _own_columns(node) -> set:
     if isinstance(node, QgsExpressionNodeFunction):
         functions = QgsExpression.Functions()
         if 0 <= node.fnIndex() < len(functions) and \
-                functions[node.fnIndex()].name().lower() in _OTHER_LAYER_FUNCTIONS:
+                functions[node.fnIndex()].name().lower() in OTHER_LAYER_FUNCTIONS:
             return set()
         children = node.args().list() if node.args() is not None else []
     elif isinstance(node, QgsExpressionNodeBinaryOperator):
@@ -157,7 +149,7 @@ def _own_columns(node) -> set:
         children = [node.node(), node.lowerBound(), node.higherBound()]
     else:  # a literal, or a node PyQGIS does not type (index operator)
         return set(node.referencedColumns())
-    return set().union(*(_own_columns(child) for child in children))
+    return set().union(*(own_columns(child) for child in children))
 
 
 class RulesFlattener:
@@ -561,7 +553,7 @@ class RulesFlattener:
                 names = [prop.field()]
             elif enum_int(prop.propertyType()) == enum_int(expression_kind):
                 expression = QgsExpression(prop.asExpression())  # (owns the nodes walked)
-                names = list(_own_columns(expression.rootNode()))
+                names = list(own_columns(expression.rootNode()))
             else:
                 return []
             return [name for name in names if name and not name.startswith("#!")
@@ -1342,8 +1334,10 @@ class RulesFlattener:
     @staticmethod
     def _is_feature_dependent(expression: str) -> bool:
         parsed = QgsExpression(expression)
+        # ($id and $currentfeature are functions: no column, no variable.)
         return bool(parsed.referencedColumns()) or parsed.needsGeometry() or \
-            bool({"feature", "id", "geometry"} & set(parsed.referencedVariables()))
+            bool({"feature", "id", "geometry"} & set(parsed.referencedVariables())) or \
+            bool({"$id", "$currentfeature"} & {name.lower() for name in parsed.referencedFunctions()})
 
     @staticmethod
     def _screen_interval_markers(symbol, except_index: int) -> bool:
