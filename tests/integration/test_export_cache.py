@@ -524,3 +524,98 @@ def test_labels_that_read_another_layer_are_never_reused(plugin, tmp_path):
     assert any("another layer" in l and "Földrészletek" in l for l in redone), redone
     assert f" N{count - 1}".encode() in _label_values(edited)
     assert f" N{count}".encode() not in _label_values(edited)
+
+
+def _label(layer, expression):
+    settings = layer.labeling().settings()
+    settings.fieldName, settings.isExpression = expression, True
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+
+
+@pytest.mark.parametrize("function", ["now", "raster_value", "env"])
+def test_labels_that_read_something_outside_the_layer_are_never_reused(plugin, tmp_path, function):
+    """The time, a raster's cells, the environment: none is in the dataset's
+    key and the first export's labels stayed ("expired" never appeared).
+    The other layer is still reused."""
+    project, profile, parcels, _zones = _setup(tmp_path)
+    _label(parcels, {"now": "\"hrsz\" ||\nnow()", "env": "\"hrsz\" || coalesce(env('Q2VT_X'), '')",
+                     "raster_value": "\"hrsz\" || coalesce(raster_value('dem', 1, @geometry), '')"}[function])
+    export_local(project, profile, EXTENT, Log())
+    log = Log()
+    export_local(project, profile, EXTENT, log)
+    redone = [l for l in log.lines if "Redone (" in l]
+    assert any(f"{function}()" in l and "Földrészletek" in l and "Övezetek" not in l for l in redone), redone
+    assert "reused" in log.cache_line() and " 0 of" not in log.cache_line()
+
+
+def test_labels_of_an_added_function_are_never_reused(plugin, tmp_path):
+    """A function of the Function Editor: its code is not in the key, and an
+    edit of it reused the old labels."""
+    from qgis.core import QgsExpression  # pylint: disable=import-outside-toplevel
+    from qgis.utils import qgsfunction  # pylint: disable=import-outside-toplevel
+    text = ["OLD-"]
+
+    @qgsfunction(args="auto", group="x")
+    def q_test_label(value, feature, parent):  # pylint: disable=unused-argument
+        return text[0] + str(value)
+    try:
+        project, profile, parcels, _zones = _setup(tmp_path)
+        _label(parcels, "q_test_label(\"hrsz\")")
+        assert b"OLD-" in _label_values(export_local(project, profile, EXTENT, Log()))
+        text[0] = "NEW-"
+        log = Log()
+        edited = _label_values(export_local(project, profile, EXTENT, log))
+    finally:
+        QgsExpression.unregisterFunction("q_test_label")
+    assert b"NEW-" in edited and b"OLD-" not in edited
+    redone = [l for l in log.lines if "Redone (" in l]
+    assert any("q_test_label()" in l and "Övezetek" not in l for l in redone), redone
+
+
+def test_project_colours_a_style_reads_are_part_of_its_key(plugin, tmp_path):
+    """project_color('brand') kept the colour of the first export; unchanged
+    colours still reuse everything."""
+    from qgis.core import QgsProjectColorScheme  # pylint: disable=import-outside-toplevel
+    from qgis.PyQt.QtGui import QColor  # pylint: disable=import-outside-toplevel
+    project, profile, parcels, _zones = _setup(tmp_path)
+    _label(parcels, "project_color('brand') || \"hrsz\"")
+    QgsProjectColorScheme().setColors([(QColor("#112233"), "brand")])
+    assert b"17,34,51" in _label_values(export_local(project, profile, EXTENT, Log()))
+    log = Log()
+    export_local(project, profile, EXTENT, log)
+    assert not any("Redone (" in l for l in log.lines)
+    QgsProjectColorScheme().setColors([(QColor("#aabbcc"), "brand")])
+    edited = _label_values(export_local(project, profile, EXTENT, Log()))
+    assert b"170,187,204" in edited and b"17,34,51" not in edited
+
+
+@pytest.mark.parametrize("subset", [False, True])
+def test_a_geopackage_view_follows_the_table_it_reads(tmp_path, subset):
+    """An edit stamps the table, not the view (nor the layer of an SQL
+    subset): their old datasets were reused. A view of a table that is not
+    registered has nothing to tell its edits by: not cached."""
+    from q2vt_plugin.src.core.export_cache import source_fingerprint  # pylint: disable=import-error
+    path = str(tmp_path / "view.gpkg")
+    parcels = _parcels(path)
+    table = parcels.source().split("layername=")[1]
+    with sqlite3.connect(path) as conn:
+        conn.execute(f'CREATE VIEW seen AS SELECT fid, geom, hrsz FROM "{table}"')
+        conn.execute("CREATE TABLE other (fid INTEGER PRIMARY KEY)")
+        for name in ("seen", "other"):
+            conn.execute("INSERT INTO gpkg_contents (table_name, data_type, identifier, last_change, srs_id) "
+                         "SELECT ?, data_type, ?, last_change, srs_id FROM gpkg_contents WHERE table_name = ?",
+                         (name, name, table))
+    conn.close()
+    uri = f"{path}|layername=other|subset=SELECT * FROM \"{table}\"" if subset else f"{path}|layername=seen"
+    before = source_fingerprint("ogr", uri)
+    assert before is not None and source_fingerprint("ogr", uri) == before
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE gpkg_contents SET last_change = '2031-01-01T00:00:00.000Z' WHERE table_name = ?", (table,))
+    conn.close()
+    assert source_fingerprint("ogr", uri) not in (None, before)
+    if not subset:
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TABLE extra (a)")
+            conn.execute("CREATE VIEW second AS SELECT a FROM extra")
+        conn.close()
+        assert source_fingerprint("ogr", uri) is None

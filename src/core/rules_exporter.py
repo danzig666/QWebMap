@@ -259,6 +259,11 @@ _COMPUTED_VARIABLE = re.compile(r"\b(?:eval|eval_template)\s*\(|\bvar\s*\((?!\s*
 # of the dataset's key, so it is never reused either.
 _OTHER_LAYER = re.compile(r"\b(?:get_feature|get_feature_by_id|aggregate|relation_aggregate|"
                           r"overlay_\w+|layer_property)\s*\(", re.IGNORECASE)
+# ... and one whose value changes without the layer: the time, a raster, a
+# file, the environment, another layer's form settings.
+_OUTSIDE_STATE = re.compile(r"\b(?:now|raster_\w+|represent_attributes|display_expression|"
+                            r"maptip|load_layer|sqlite_fetch_and_increment|env|is_layer_visible|file_exists|"
+                            r"file_size|is_file|is_directory|exif|exif_geotag)\s*\(", re.IGNORECASE)
 # In-memory chains (serial export): the steps of a rule group hand memory
 # layers to each other instead of temporary GeoPackages (opening and writing
 # a file cost ~15-20 ms per step; a memory step ~1 ms), and a step identical
@@ -615,6 +620,8 @@ class RulesExporter:
         # and what represent_value() calls became, per (layer, call).
         self._id_layers: set = set()
         self._represented: Dict[Tuple[str, str], Optional[str]] = {}
+        # Finds calls of functions added to this QGIS (export_cache.custom_functions).
+        self._custom_calls = None
         # QgsRectangle is a value type — safe to share across threads.
         self.extent = extent
         self.include_required_fields_only = include_required_fields_only
@@ -1879,6 +1886,7 @@ class RulesExporter:
             crash_log.note(f"Worker processes not started: {error}")
             return None
         pool.ready_workers = None  # known once they answer (_workers_ready)
+        self._custom_calls = export_cache.calls_of(export_cache.custom_functions())
         self._missing_variables = state["missing_variables"]
         return pool
 
@@ -1959,7 +1967,10 @@ class RulesExporter:
         keep = self._vertex_sensitive_layers()
         anchored = {rule.layer.id() for rule in self.flattened_rules or []
                     if self._pattern_anchor(rule, 2) == "feature"}
-        read_here = [src for src in sources.values() if src.read_in_main]
+        from . import export_workers  # pylint: disable=import-outside-toplevel
+        main_only = {lid for lid, src in sources.items() if src.read_in_main or
+                     export_workers.source_needs_main_process(src, self._missing_variables, self._custom_calls)}
+        read_here = [src for lid, src in sources.items() if lid in main_only]
         materialized = {}
         for number, src in enumerate(read_here, 1):
             self._check_cancel()
@@ -1969,9 +1980,9 @@ class RulesExporter:
                 materialized[src.layer_id] = path
         tasks = []
         for lid, src in sources.items():
-            if exists(targets[lid]) or (src.read_in_main and lid not in materialized):
+            if exists(targets[lid]) or (lid in main_only and lid not in materialized):
                 continue
-            tasks.append((("source", lid, None if src.read_in_main else src, materialized.get(lid),
+            tasks.append((("source", lid, None if lid in main_only else src, materialized.get(lid),
                            targets[lid], lid in keep, lid in anchored, lid in self._part_layers), [lid]))
         done, left = [0], {}
 
@@ -2022,7 +2033,7 @@ class RulesExporter:
             if not source or not exists(source):
                 outputs[grp.output_dataset] = None
                 self._failed_groups.add(grp.output_dataset)  # source unreadable: not "empty"
-            elif export_workers.needs_main_process(grp, self._missing_variables):
+            elif export_workers.needs_main_process(grp, self._missing_variables, self._custom_calls):
                 here.append(grp)
             else:
                 by_layer.setdefault(grp.layer_id, []).append(grp)
@@ -2180,8 +2191,7 @@ class RulesExporter:
                            for k, v in dict(operations).items()},
         }, values
 
-    @staticmethod
-    def _group_context(base: dict, values: Dict[str, Any], used: str) -> Tuple[Optional[dict], str]:
+    def _group_context(self, base: dict, values: Dict[str, Any], used: str) -> Tuple[Optional[dict], str]:
         """(the context of one dataset's key: ``base`` with the variables and
         map view state the expressions in ``used`` (its rules, as text) read,
         whatever their names; "") or (None, why what it reads cannot be
@@ -2190,12 +2200,23 @@ class RulesExporter:
         some variables up to date (a time tracker's
         @time_tracker_total_minutes), and a variable in one layer's labels
         must not redo the other layers."""
+        used = re.sub(r"\\[nrt]", " ", used)  # JSON writes a line break as "\n": part of the next word
         if _COMPUTED_VARIABLE.search(used):
             return None, "an expression reads variables by a computed name (var(), eval())"
         other = _OTHER_LAYER.search(used)
         if other:
             return None, (f"an expression reads another layer ({other.group(0).rstrip('( ').lower()}()): "
                           "its data is not part of the key")
+        outside = _OUTSIDE_STATE.search(used)
+        if outside:
+            return None, (f"an expression reads something that changes without the layer "
+                          f"({outside.group(0).rstrip('( ').lower()}())")
+        custom = self._custom_calls.search(used) if self._custom_calls is not None else None
+        if custom:
+            return None, (f"an expression calls a function added to QGIS ({custom.group(1)}()): "
+                          "its code is not part of the key")
+        if re.search(r"\bproject_color\w*\s*\(", used, re.IGNORECASE):
+            base = dict(base, project_colors=export_cache.project_colors())
         words = set(re.findall(r"\w+", used))
         variables = {}
         for name in sorted(values):
@@ -2236,6 +2257,7 @@ class RulesExporter:
         if self.cache is None:
             return reused
         base, values = self._cache_context()
+        self._custom_calls = export_cache.calls_of(export_cache.custom_functions())
         last = self.cache.last_components()
         last_context = last.get("_context") or {}
         components = {"_context": base}

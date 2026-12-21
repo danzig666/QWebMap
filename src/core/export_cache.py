@@ -34,6 +34,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
 from typing import Dict, Iterable, List, Optional, Tuple
@@ -140,12 +141,14 @@ def _connect_readonly(path: str):
 
 def _gpkg_changes(path: str, table: Optional[str] = None) -> Optional[str]:
     """GeoPackage edit stamps (``gpkg_contents.last_change``, set by GDAL on
-    every write) of ``table``, or of every table when the layer does not name
-    one. Per table: an edit (or a style saved into the file) in one layer of
-    a shared GeoPackage left the other layers looking changed. Read through
-    SQLite, so edits still held in the ``-wal`` file count; the ``-wal`` file
-    itself is not used (QGIS creates and removes it as layers open and close,
-    which says nothing about edits)."""
+    every write) of ``table``, or of every table when the layer does not
+    name one or names a view (an edit of the tables it reads stamps those,
+    never the view); None when a view may read a table without a stamp.
+    Per table: an edit (or a style saved into the file) in one layer of a
+    shared GeoPackage left the other layers looking changed. Read through
+    SQLite, so edits still held in the ``-wal`` file count; the ``-wal``
+    file itself is not used (QGIS creates and removes it as layers open
+    and close, which says nothing about edits)."""
     import sqlite3  # pylint: disable=import-outside-toplevel
     try:
         conn = _connect_readonly(path)
@@ -153,6 +156,11 @@ def _gpkg_changes(path: str, table: Optional[str] = None) -> Optional[str]:
         return None
     try:  # closed at once: an open handle keeps the file busy on Windows
         rows = []
+        if table and conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'view' "
+                                  "AND lower(name) = lower(?)", (table,)).fetchone():
+            if _unstamped_in_views(conn):
+                return None
+            table = None
         if table:
             rows = conn.execute("SELECT table_name, last_change FROM gpkg_contents "
                                 "WHERE lower(table_name) = lower(?)", (table,)).fetchall()
@@ -166,8 +174,22 @@ def _gpkg_changes(path: str, table: Optional[str] = None) -> Optional[str]:
         conn.close()
 
 
+def _unstamped_in_views(conn) -> bool:
+    """Whether a view of the GeoPackage names a table that is not in
+    ``gpkg_contents``: nothing tells when that one is edited."""
+    stamped = {name.lower() for name, in conn.execute("SELECT table_name FROM gpkg_contents")}
+    views = " ".join(sql or "" for sql, in conn.execute("SELECT sql FROM sqlite_master WHERE type = 'view'")).lower()
+    words = set(re.findall(r"\w+", views))
+    return any(name.lower() not in stamped and (name.lower() in words or f'"{name.lower()}"' in views)
+               for name, in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+               if not name.lower().startswith(("gpkg_", "rtree_", "sqlite_")))
+
+
 def _layer_name(uri: str) -> Optional[str]:
-    """``layername=`` of an OGR source ("path.gpkg|layername=parcels")."""
+    """``layername=`` of an OGR source ("path.gpkg|layername=parcels"); None
+    under an SQL subset, which may read other tables too."""
+    if re.search(r"\|subset=\s*SELECT\b", uri, re.IGNORECASE):
+        return None
     for part in uri.split("|")[1:]:
         key, _, value = part.partition("=")
         if key.strip().lower() == "layername" and value:
@@ -239,6 +261,32 @@ def stable_value(value):
             except Exception:  # pylint: disable=broad-except
                 return UNSTABLE
     return UNSTABLE
+
+
+def custom_functions() -> frozenset:
+    """The expression functions that are neither QGIS's own nor this
+    plugin's (written in the Function Editor, added by another plugin):
+    their code is not known here and can change between exports."""
+    from qgis.core import QgsExpression  # pylint: disable=import-outside-toplevel
+    names = {function.name() for function in QgsExpression.Functions()}
+    return frozenset(name for name in names - set(QgsExpression.BuiltinFunctions())
+                     if name and not name.startswith("q2vt_"))
+
+
+def calls_of(names) -> Optional["re.Pattern"]:
+    """A pattern finding a call of any of the functions ``names`` (None: no names)."""
+    if not names:
+        return None
+    return re.compile(r"(?<!\w)(" + "|".join(re.escape(name) for name in sorted(names)) + r")\s*\(",
+                      re.IGNORECASE)
+
+
+def project_colors() -> list:
+    """[[name, colour]] of the project's colours (project_color())."""
+    from qgis.core import QgsProjectColorScheme  # pylint: disable=import-outside-toplevel
+    from qgis.PyQt.QtGui import QColor  # pylint: disable=import-outside-toplevel
+    return [[name, color.name(QColor.NameFormat.HexArgb)]
+            for color, name in QgsProjectColorScheme().fetchColors()]
 
 
 def part_hash(part) -> str:

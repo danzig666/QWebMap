@@ -40,7 +40,8 @@ from typing import Dict, List, Optional, Tuple
 _PARENT_FUNCTIONS = re.compile(
     r"\b(aggregate|relation_aggregate|get_feature|get_feature_by_id|overlay_\w+|project_color\w*|"
     r"layer_property|represent_value|represent_attributes|sqlite_fetch_and_increment|load_layer|"
-    r"eval|eval_template|decode_uri|raster_value|raster_attributes|attribute)\s*\(", re.IGNORECASE)
+    r"display_expression|maptip|is_layer_visible|"
+    r"eval|eval_template|decode_uri|raster_\w+|attribute)\s*\(", re.IGNORECASE)
 _VARIABLE = re.compile(r"@(\w+)")
 _READY_TIMEOUT_S = 60
 
@@ -196,11 +197,24 @@ def worker_state(exporter) -> dict:
     }
 
 
-def needs_main_process(grp, missing_variables) -> bool:
+def needs_main_process(grp, missing_variables, custom=None) -> bool:
     """Whether a rule group's expressions need the main QGIS (its project's
-    layers, colours or variables a worker does not have)."""
-    text = repr(dataclasses.replace(grp, flat_rules=[]))
-    if _PARENT_FUNCTIONS.search(text):
+    layers, colours or variables a worker does not have, or a function added
+    to it: ``custom``, export_cache.calls_of its names). Also those of its
+    recipe, whatever its kind: an arrow's width by such a function was
+    quietly the static one in a worker."""
+    return _needs_main(repr(dataclasses.replace(grp, flat_rules=[])), missing_variables, custom)
+
+
+def source_needs_main_process(src, missing_variables, custom=None) -> bool:
+    """The same of what is evaluated while a source is read (its feature
+    key and drawing order)."""
+    return _needs_main(repr((src.feature_key, src.order_by)), missing_variables, custom)
+
+
+def _needs_main(text: str, missing_variables, custom) -> bool:
+    text = re.sub(r"\\[nrt]", " ", text)  # repr() writes a line break as "\n": part of the next word
+    if _PARENT_FUNCTIONS.search(text) or custom is not None and custom.search(text):
         return True
     missing = set(missing_variables)
     return any(name in missing for name in _VARIABLE.findall(text))
