@@ -1951,6 +1951,8 @@ class RulesExporter:
                     leftovers.extend(task[1])
                 crash_log.note(f"Worker {number} stopped (exit code {message[1]})")
                 continue
+            if number not in running:
+                continue  # started after the deadline (its "ready"): it has no task
             for kind, text in (message[-1] if message[0] in ("base-done", "group-done") else []):
                 self._post(kind, text)
             if handle(message, running.get(number)):

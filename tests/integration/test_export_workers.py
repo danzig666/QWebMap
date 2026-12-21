@@ -143,6 +143,25 @@ def test_added_functions_need_the_main_process(plugin):
         assert export_workers.source_needs_main_process(source, [], custom) is main
 
 
+def test_a_worker_that_starts_too_late_takes_no_part(plugin, tmp_path, monkeypatch):
+    """A worker's "ready" after the deadline was read as the answer of a
+    task (ValueError / KeyError): the whole export failed."""
+    from q2vt_plugin.src.core import export_workers  # pylint: disable=import-error
+    serial, _, _ = _export(tmp_path, "one", monkeypatch, 0)
+    original = export_workers.WorkerPool.submit
+    late = []
+
+    def submit(self, number, message):
+        if not late or message[0] == "groups" and "groups" not in late:
+            late.append(message[0])
+            self.results.put((7, ("ready", "3.x")))  # (no worker 7 takes part)
+        return original(self, number, message)
+    monkeypatch.setattr(export_workers.WorkerPool, "submit", submit)
+    parallel, _, log = _export(tmp_path, "workers", monkeypatch, 2)
+    assert len(late) == 2 and "worker processes export the datasets" in log
+    _same(serial, parallel)
+
+
 def test_worker_messages_unpickle_only_what_the_protocol_sends():
     """The pipe between the export and its workers rebuilds plain values,
     the snapshot classes and Qt / QGIS values; any other class is refused."""

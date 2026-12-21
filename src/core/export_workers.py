@@ -312,6 +312,10 @@ class WorkerPool:
                 self.error = self.error or f"worker {number}: {message[0]} {str(detail)[-500:]}"
         for number in waiting:
             self.alive[number] = False
+            try:  # started too late to take part: not left running beside the export
+                self.workers[number].kill()
+            except OSError:
+                pass
             self.error = self.error or f"worker {number} did not start in {_READY_TIMEOUT_S} s"
         return ready
 
