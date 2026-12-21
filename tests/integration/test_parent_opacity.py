@@ -214,3 +214,86 @@ def test_marker_sprite_leaves_out_the_data_defined_opacity(plugin):
     assert sprite.opacity() == 1.0
     assert not sprite.dataDefinedProperties().isActive(OPACITY_KEY)
     assert symbol.dataDefinedProperties().isActive(OPACITY_KEY)  # the original is untouched
+
+
+def _effect_line(effect):
+    from qgis.core import QgsDrawSourceEffect, QgsEffectStack
+    line = QgsSimpleLineSymbolLayer(QColor("red"), 3)
+    stack = QgsEffectStack()
+    effect.setEnabled(True)
+    for item in (effect, QgsDrawSourceEffect()):
+        stack.appendEffect(item)
+    stack.setEnabled(True)
+    line.setPaintEffect(stack)
+    return "LineString", LINE, QgsLineSymbol([line])
+
+
+def _materialized_case(name):
+    """Symbols drawn as other geometry than the layer's own."""
+    from qgis.core import (QgsArrowSymbolLayer, QgsCentroidFillSymbolLayer, QgsFontMarkerSymbolLayer,
+                           QgsInnerShadowEffect, QgsOuterGlowEffect, QgsShapeburstFillSymbolLayer)
+    if name in ("large_marker", "large_centroid"):
+        marker = _square_marker(80)
+        marker.symbolLayer(0).setSizeUnit(Qgis.RenderUnit.MapUnits)
+        if name == "large_marker":
+            return "Point", "POINT(0 0)", marker
+        centroid = QgsCentroidFillSymbolLayer()
+        centroid.setSubSymbol(marker)
+        return "Polygon", SQUARE, QgsFillSymbol([centroid])
+    if name == "glyph":
+        glyph = QgsFontMarkerSymbolLayer("DejaVu Sans", "A", 80, QColor("red"))
+        glyph.setSizeUnit(Qgis.RenderUnit.MapUnits)
+        return "Point", "POINT(0 0)", QgsMarkerSymbol([glyph])
+    if name == "inside_polygon":
+        line = QgsSimpleLineSymbolLayer(QColor("red"), 3)
+        line.setDrawInsidePolygon(True)
+        return "Polygon", SQUARE, QgsFillSymbol([line])
+    if name == "arrow":
+        return "LineString", LINE, QgsLineSymbol([QgsArrowSymbolLayer()])
+    if name == "shapeburst":
+        burst = QgsShapeburstFillSymbolLayer(QColor("red"), QColor("blue"))
+        burst.setUseWholeShape(False)
+        burst.setMaxDistance(2)
+        return "Polygon", SQUARE, QgsFillSymbol([burst])
+    return _effect_line(QgsOuterGlowEffect() if name == "outer_effect" else QgsInnerShadowEffect())
+
+
+@pytest.mark.parametrize("name", ["large_marker", "large_centroid", "glyph", "inside_polygon", "arrow",
+                                  "shapeburst", "outer_effect", "inner_effect"])
+def test_data_defined_opacity_reaches_materialized_shapes(plugin, tmp_path, name):
+    """A symbol's data-defined opacity on every shape drawn in its place:
+    only its static opacity was handed on, so they were opaque. No style
+    layer is drawn stronger than the feature's 30 %."""
+    from q2vt_plugin.src.qgis2vectortiles import QGIS2VectorTiles  # pylint: disable=import-error
+    kind, wkt, symbol = _materialized_case(name)
+    symbol.setDataDefinedProperty(OPACITY_KEY, QgsProperty.fromExpression('"id" + 30'))
+    layer = _layer(kind, [wkt], str(tmp_path / "src.gpkg"))
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    reset_project(layer)
+    (tmp_path / "out").mkdir()
+    result = QGIS2VectorTiles(min_zoom=14, max_zoom=16, extent=EXTENT, output_dir=str(tmp_path / "out"),
+                              serve=False).convert_project_to_vector_tiles()
+    style = json.load(open(os.path.join(result, "style", "style.json"), encoding="utf-8"))
+
+    class Feature(dict):
+        def get(self, key, default=None):
+            return 30 if key.startswith("q2vt_property_alpha") else default
+    key = {"fill": "fill-opacity", "line": "line-opacity", "symbol": "icon-opacity"}
+    drawn = [l for l in style["layers"] if l["type"] in key]
+    assert drawn
+    for l in drawn:
+        opacity = _evaluate(l["paint"].get(key[l["type"]], 1), Feature())
+        assert opacity <= 0.3 + 1e-6, (l["id"], l["paint"])
+
+
+def test_arrows_past_the_last_tiles_keep_the_static_opacity(plugin, tmp_path):
+    """Overzoomed arrows are a line and head markers of their own: they were
+    drawn opaque under a 30 % symbol."""
+    from qgis.core import QgsArrowSymbolLayer
+    symbol = QgsLineSymbol([QgsArrowSymbolLayer()])
+    symbol.setOpacity(0.3)
+    layer = _layer("LineString", [LINE], str(tmp_path / "src.gpkg"))
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    rules = _flatten(layer, tmp_path)
+    assert {r.get_attr("c") for r in rules if r.get_attr("v") is not None} >= {0, 1}
+    assert all(r.rule.symbol().opacity() == pytest.approx(0.3) for r in rules)

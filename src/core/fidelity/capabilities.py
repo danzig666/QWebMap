@@ -181,11 +181,14 @@ _REGISTRY: Dict[str, Capability] = {c.qgis_type: c for c in [
                "features clipped to each polygon, anchored like QGIS; clipped during render, "
                "map-unit lines are the strips QGIS paints (cut at the edge, from 2 px wide), "
                "flat-capped lines below; clipped before render or not clipped, laid out "
-               "line by line from each part's bounds as QGIS draws them. "
+               "line by line from each part's bounds as QGIS draws them, "
+               "with each feature's data-defined angle and distance. "
                "Textures start where QGIS starts them: \"Align pattern to: "
                "Feature\" at the bottom-left of each feature's bounding box, \"Viewport\" "
                "at the view's corner (patched MapLibre), rounded to whole pixels.",
-               ("Only a solid simple-line sub-symbol is rendered exactly in textures.",),
+               ("Only a solid simple-line sub-symbol is rendered exactly in textures.",
+                "A data-defined angle or distance in screen units, or following the map scale, "
+                "is drawn with the static value (reported).",),
                ("tests/unit/test_patterns_and_assets.py",
                 "tests/integration/test_materialize.py")),
     Capability("PointPatternFill", "pattern", Strategy.SPRITE,
@@ -206,7 +209,8 @@ _REGISTRY: Dict[str, Capability] = {c.qgis_type: c for c in [
                 "along the edges differ from QGIS's, which change as the view moves.",
                 "\"Shape\" clipping: line, cross and closed simple markers are exported as "
                 "clipped geometry (cut at the edge like QGIS); other markers are drawn whole "
-                "when their centre is inside."),
+                "when their centre is inside.",
+                "Paint effects of markers exported as geometry are not drawn (reported)."),
                ("tests/integration/test_sprites.py", "tests/integration/test_materialize.py")),
     Capability("SVGFill", "pattern", Strategy.SPRITE,
                "Screen units: SVG repeat cell rendered by QGIS. Map units: grid of SVG "

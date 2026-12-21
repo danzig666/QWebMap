@@ -3603,3 +3603,164 @@ def test_filled_line_keeps_the_symbol_opacity_and_offset(plugin, tmp_path):
         assert line.dataDefinedProperties().isActive(QgsSymbolLayer.Property.PropertyStrokeWidth)
         # The fill's data-defined colour colours the line.
         assert line.dataDefinedProperties().isActive(QgsSymbolLayer.Property.PropertyStrokeColor)
+
+
+@pytest.mark.parametrize("mode", [None, Qgis.LineClipMode.ClipToIntersection])
+@pytest.mark.parametrize("angle, distance", [("30 + \"id\" * 40", None), (None, "20 + \"id\" * 15"),
+                                             ("30 + \"id\" * 40", "20 + \"id\" * 15")])
+def test_hatch_follows_a_data_defined_angle_and_distance(plugin, tmp_path, mode, angle, distance):
+    """Each feature's own angle and distance (NULL: the static one): every
+    polygon was hatched with the static values, unreported."""
+    from qgis.core import QgsProperty, QgsSymbolLayer
+    wkts = ["POLYGON((-100 -100, -10 -100, -10 100, -100 100, -100 -100))",
+            "POLYGON((10 -80, 100 -100, 90 90, 20 100, 10 -80))"]
+    layer = _layer("Polygon", wkts, str(tmp_path / "src.gpkg"))
+    fill = _map_unit_hatch(20, 9)
+    if mode is not None:
+        fill.symbolLayer(0).setClipMode(mode)
+    P = QgsSymbolLayer.Property
+    for key, text in ((P.PropertyLineAngle, angle), (P.PropertyLineDistance, distance)):
+        if text:
+            fill.symbolLayer(0).setDataDefinedProperty(key, QgsProperty.fromExpression(text))
+    layer.setRenderer(QgsSingleSymbolRenderer(fill))
+    outputs, _, diags = _export_zooms(plugin, layer, tmp_path, 14, 18, EXTENT)
+    assert not diags.by_code("Q2VT_DDP_NO_EMITTER")
+    lines = [f.geometry() for out in outputs for f in out.getFeatures()]
+    assert lines
+    # QGIS measures the angle counter-clockwise; undirected, 0-180.
+    for index, wkt in enumerate(wkts):
+        want = (30 + index * 40) if angle else 20
+        step = (20 + index * 15) if distance else 9
+        polygon = QgsGeometry.fromWkt(wkt)
+        offsets = set()
+        for line in lines:
+            for part in line.asMultiPolyline() if line.isMultipart() else [line.asPolyline()]:
+                a, b = part[0], part[-1]
+                if a.distance(b) < 5 or not polygon.buffer(1, 5).contains(QgsGeometry.fromPolylineXY([a, b])):
+                    continue
+                got = math.degrees(math.atan2(b.y() - a.y(), b.x() - a.x())) % 180
+                assert abs((got - want + 90) % 180 - 90) < 2, (index, got, want)
+                radians = math.radians(want)
+                offsets.add(round((a.y() * math.cos(radians) - a.x() * math.sin(radians)) * 2) / 2)
+        offsets = sorted(offsets)
+        gaps = [q - p for p, q in zip(offsets, offsets[1:]) if q - p > 1]
+        assert gaps and all(gap == pytest.approx(step, abs=1.1) for gap in gaps), (index, gaps)
+
+
+def test_hatch_angle_following_the_map_scale_is_reported(plugin, tmp_path):
+    from qgis.core import QgsProperty, QgsSymbolLayer
+    layer = _layer("Polygon", ["POLYGON((-90 -90, 90 -90, 90 90, -90 90, -90 -90))"], str(tmp_path / "src.gpkg"))
+    fill = _map_unit_hatch(20, 15)
+    fill.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.Property.PropertyLineAngle,
+                                               QgsProperty.fromExpression("@map_scale / 100"))
+    layer.setRenderer(QgsSingleSymbolRenderer(fill))
+    _, _, diags = _export_zooms(plugin, layer, tmp_path, 14, 18, EXTENT)
+    assert diags.by_code("Q2VT_DDP_NO_EMITTER")
+
+
+@pytest.mark.parametrize("kind, wkt, unit, static", [
+    ("LineString", "LINESTRING(-100 -60, 100 40)", Qgis.RenderUnit.MapUnits, 5),
+    ("LineString", "LINESTRING(-100 -60, 0 0, 10 5, -5 10, 100 40)", Qgis.RenderUnit.Millimeters, 2),
+    ("Polygon", "POLYGON((-90 -90, 90 -90, 90 90, -90 90, -90 -90))", Qgis.RenderUnit.MapUnits, 5),
+    ("Polygon", "POLYGON((-90 -90, 90 -90, 90 90, -90 90, -90 -90))", Qgis.RenderUnit.Millimeters, 0),
+])
+def test_data_defined_line_offset_replaces_the_static_one(plugin, tmp_path, kind, wkt, unit, static):
+    """The browser offsets by each feature's value (line-offset): the
+    exported line was already moved by the static offset, so it was drawn
+    at the sum of both; polygon rings were not turned (interior on the
+    right), an inward offset went outwards on some."""
+    from qgis.core import QgsProperty, QgsSymbolLayer
+    layer = _layer(kind, [wkt], str(tmp_path / "src.gpkg"))
+    line = QgsSimpleLineSymbolLayer(QColor("red"), 0.5)
+    line.setOffset(static)
+    line.setOffsetUnit(unit)
+    line.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyOffset,
+                                QgsProperty.fromExpression("\"id\" + 20"))
+    layer.setRenderer(QgsSingleSymbolRenderer(
+        QgsLineSymbol([line]) if kind == "LineString" else QgsFillSymbol([line])))
+    outputs, rules, _ = _export_zooms(plugin, layer, tmp_path, 14, 16, EXTENT)
+    source = QgsGeometry.fromWkt(wkt)
+    edge = source if kind == "LineString" else QgsGeometry(source.constGet().boundary())
+    assert outputs
+    for out, rule in zip(outputs, rules):
+        assert rule.rule.symbol().symbolLayer(0).dataDefinedProperties().isActive(
+            QgsSymbolLayer.Property.PropertyOffset)
+        for feature in out.getFeatures():
+            geometry = feature.geometry()
+            if out.geometryType() == Qgis.GeometryType.Polygon:
+                geometry = QgsGeometry(geometry.constGet().boundary())
+            assert geometry.hausdorffDistance(edge) < 0.5, geometry.asWkt(0)
+            if kind == "Polygon":  # clockwise: MapLibre's positive offset is on the right
+                ring = geometry.asMultiPolyline()[0] if geometry.isMultipart() else geometry.asPolyline()
+                area = sum(p.x() * q.y() - q.x() * p.y() for p, q in zip(ring, ring[1:]))
+                assert area < 0
+
+
+def test_large_marker_with_a_shadow_stays_a_sprite(plugin, tmp_path):
+    """The marker's shape around the point has no effects: a drop shadow
+    vanished from the zoom where the shape took over."""
+    from qgis.core import QgsDrawSourceEffect, QgsDropShadowEffect, QgsEffectStack
+    from q2vt_plugin.src.core.rules_flattener import RulesFlattener
+    from fidelity.diagnostics import DiagnosticCollector
+    kinds = {}
+    for shadow in (False, True):
+        marker = QgsSimpleMarkerSymbolLayer(Qgis.MarkerShape.Square, 80)
+        marker.setSizeUnit(Qgis.RenderUnit.MapUnits)
+        if shadow:
+            stack, effect = QgsEffectStack(), QgsDropShadowEffect()
+            effect.setEnabled(True)
+            stack.appendEffect(effect)
+            stack.appendEffect(QgsDrawSourceEffect())
+            stack.setEnabled(True)
+            marker.setPaintEffect(stack)
+        layer = _layer("Point", ["POINT(0 0)"], str(tmp_path / f"src{shadow}.gpkg"))
+        layer.setRenderer(QgsSingleSymbolRenderer(QgsMarkerSymbol([marker])))
+        reset_project(layer)
+        rules = RulesFlattener(0, 16, str(tmp_path), QgsProcessingFeedback(),
+                               DiagnosticCollector()).flatten_all_rules()
+        kinds[shadow] = {rule.get_attr("c") for rule in rules}
+    assert kinds == {False: {0, 1, 2}, True: {0}}
+
+
+@pytest.mark.parametrize("name", ["hatch", "markers"])
+def test_a_feature_outside_the_projection_does_not_stop_the_export(plugin, tmp_path, name):
+    """A world layer reaching the pole in a national CRS: the polygon's or
+    line's size was infinite there and the export raised OverflowError."""
+    from qgis.core import QgsCoordinateReferenceSystem, QgsProject
+    from q2vt_plugin.src.core.rules_flattener import RulesFlattener
+    from fidelity.diagnostics import DiagnosticCollector
+    kind = "Polygon" if name == "hatch" else "LineString"
+    layer = QgsVectorLayer(f"{kind}?crs=EPSG:4326", "world", "memory")
+    features = []
+    for wkt in {"hatch": ["POLYGON((-180 -90, 180 -90, 180 -70, 0 -65, -180 -70, -180 -90))",
+                          "POLYGON((0 45, 4 45, 4 48, 0 45))"],
+                "markers": ["LINESTRING(10 -90, 10 90)", "LINESTRING(0 45, 1 46, 4 46)"]}[name]:
+        feature = QgsFeature()
+        feature.setGeometry(QgsGeometry.fromWkt(wkt))
+        features.append(feature)
+    layer.dataProvider().addFeatures(features)
+    layer.updateExtents()
+    if name == "hatch":
+        symbol = _map_unit_hatch(20, 20000)
+    else:
+        line = QgsMarkerLineSymbolLayer(True, 6)
+        symbol = QgsLineSymbol([line])
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    reset_project(layer)
+    QgsProject.instance().setCrs(QgsCoordinateReferenceSystem("EPSG:2154"))
+    rules = RulesFlattener(4, 6, str(tmp_path), QgsProcessingFeedback(),
+                           DiagnosticCollector()).flatten_all_rules()
+    assert any(rule.recipe is not None for rule in rules)
+
+
+def test_effects_of_pattern_markers_drawn_as_geometry_are_reported(plugin, tmp_path):
+    from qgis.core import QgsDropShadowEffect
+    layer = _layer("Polygon", ["POLYGON((-90 -90, 90 -90, 90 90, -90 90, -90 -90))"], str(tmp_path / "src.gpkg"))
+    fill = _map_unit_point_pattern(20, 5)
+    effect = QgsDropShadowEffect()
+    effect.setEnabled(True)
+    marker = fill.symbolLayer(0).subSymbol()
+    marker.symbolLayer(0).setPaintEffect(effect)
+    layer.setRenderer(QgsSingleSymbolRenderer(fill))
+    _, _, diags = _export_zooms(plugin, layer, tmp_path, 14, 16, EXTENT)
+    assert diags.by_code("Q2VT_UNSUPPORTED_EFFECT")

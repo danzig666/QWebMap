@@ -283,12 +283,15 @@ def marker_rotation_expression(base_angle: float) -> str:
 
 def hatch_recipe(angle_deg: float, spacing: float, offset: float,
                  construction_crs: str, anchor: str, width: float = 0.0,
-                 layout: str = "", bleed: float = 0.0, clip: str = "shape") -> Recipe:
+                 layout: str = "", bleed: float = 0.0, clip: str = "shape",
+                 angle_expr: str = "", spacing_expr=None) -> Recipe:
     """``width`` > 0: the strips painted by lines that wide (construction CRS
     units, below ``spacing``) instead of the lines. ``layout`` "lines": the
     lines QGIS draws one by one (``hatch_lines_expression``), ``bleed`` the
     line symbol's (QgsSymbolLayerUtils::estimateMaxSymbolBleed, map units),
-    ``clip`` "shape" (clipped to the polygon) or "none"."""
+    ``clip`` "shape" (clipped to the polygon) or "none". ``angle_expr``,
+    ``spacing_expr`` ((expression, map units per its unit)): each feature's
+    data-defined angle and spacing, NULL the static one."""
     params = (("angle", float(angle_deg)), ("spacing", float(spacing)), ("offset", float(offset)),
               ("crs", construction_crs), ("anchor", anchor))
     # Only when set: the recipe of a plain hatch (and its cache key) as before.
@@ -296,7 +299,28 @@ def hatch_recipe(angle_deg: float, spacing: float, offset: float,
         params += (("width", float(width)),)
     if layout:
         params += (("layout", layout), ("bleed", float(bleed)), ("clip", clip))
+    if angle_expr:
+        params += (("angle_expr", angle_expr),)
+    if spacing_expr:
+        params += (("spacing_expr", spacing_expr),)
     return Recipe("hatch_lines", (), params)
+
+
+def _hatch_values(recipe: Recipe):
+    """``(spacing, angle, cos, sin, values)`` of a hatch as expression texts.
+    With a data-defined angle or spacing they read the array ``@q2vt_h``,
+    whose elements are ``values`` (None: plain numbers): the feature's
+    values, a spacing that is not positive NULL (no line)."""
+    angle, spacing = float(recipe.param("angle", 0.0)), float(recipe.param("spacing"))
+    angle_expr, spacing_expr = recipe.param("angle_expr"), recipe.param("spacing_expr")
+    if not angle_expr and not spacing_expr:
+        theta = math.radians(angle)
+        return repr(spacing), f"({angle!r})", f"({math.cos(theta)!r})", f"({math.sin(theta)!r})", None
+    turn = f"coalesce(try(to_real({enclosed(angle_expr)})), {angle!r})" if angle_expr else repr(angle)
+    step = (f"nullif(max(coalesce(try(to_real({enclosed(spacing_expr[0])})) * {float(spacing_expr[1])!r}, "
+            f"{spacing!r}), 0), 0)") if spacing_expr else repr(spacing)
+    return ("@q2vt_h[1]", "@q2vt_h[0]", "@q2vt_h[2]", "@q2vt_h[3]",
+            (turn, step, f"cos(radians({turn}))", f"sin(radians({turn}))"))
 
 
 def hatch_expression(recipe: Recipe, export_crs: str = "EPSG:3857") -> str:
@@ -316,13 +340,8 @@ def hatch_expression(recipe: Recipe, export_crs: str = "EPSG:3857") -> str:
     phase), so only angle and spacing — which are reproduced exactly — and
     the phase of axis-aligned hatches are compared against QGIS.
     """
-    import math  # pylint: disable=import-outside-toplevel
-
     if recipe.param("layout") == "lines":
         return hatch_lines_expression(recipe, export_crs)
-    theta = math.radians(recipe.param("angle", 0.0))
-    ux, uy = math.cos(theta), math.sin(theta)
-    nx, ny = -math.sin(theta), math.cos(theta)
     d = recipe.param("spacing")
     p = -recipe.param("offset", 0.0)
     crs = recipe.param("crs")
@@ -336,15 +355,23 @@ def hatch_expression(recipe: Recipe, export_crs: str = "EPSG:3857") -> str:
     half = (recipe.param("width", 0.0) or 0.0) / 2.0
     if half >= d / 2.0:
         raise ValueError("Hatch strips must be narrower than their spacing")
+    d, _, ux, uy, values = _hatch_values(recipe)
+    nx, ny = f"(-{uy})", ux
+    radius = "0.5 * sqrt(bounds_width(@q2vt_g)^2 + bounds_height(@q2vt_g)^2)"
+    if values is None:
+        reach, reach_name, reach_value = "@q2vt_r", "q2vt_r", f"{radius} + {d}"
+    else:  # one variable with the hatch's values: every nesting level counts (below)
+        reach, reach_name = "@q2vt_h[4]", "q2vt_h"
+        reach_value = f"array({', '.join(values)}, {radius} + {values[1]})"
 
     def point(along: int, across: float) -> str:
         """A point of line k = @element: ``along`` -1 / 1 its start / end,
         ``across`` the distance from it along the normal."""
         shift = f" + {across!r}" if across else ""
-        return (f"make_point(x(@q2vt_c) + {nx!r} * ({p!r} + @element * {d!r} - @q2vt_s0{shift}) "
-                f"{'+' if along > 0 else '-'} {ux!r} * @q2vt_r, "
-                f"y(@q2vt_c) + {ny!r} * ({p!r} + @element * {d!r} - @q2vt_s0{shift}) "
-                f"{'+' if along > 0 else '-'} {uy!r} * @q2vt_r)")
+        return (f"make_point(x(@q2vt_c) + {nx} * ({p!r} + @element * {d} - @q2vt_s0{shift}) "
+                f"{'+' if along > 0 else '-'} {ux} * {reach}, "
+                f"y(@q2vt_c) + {ny} * ({p!r} + @element * {d} - @q2vt_s0{shift}) "
+                f"{'+' if along > 0 else '-'} {uy} * {reach})")
 
     if half > 0:
         # The rectangle a line of the width paints, its ends far outside the
@@ -360,10 +387,10 @@ def hatch_expression(recipe: Recipe, export_crs: str = "EPSG:3857") -> str:
     body = (
         f"with_variable('q2vt_g', {geom}, "
         f"with_variable('q2vt_c', centroid(bounds(@q2vt_g)), "
-        f"with_variable('q2vt_r', 0.5 * sqrt(bounds_width(@q2vt_g)^2 + bounds_height(@q2vt_g)^2) + {d!r}, "
-        f"with_variable('q2vt_s0', {nx!r} * (x(@q2vt_c) - {origin_x}) + {ny!r} * (y(@q2vt_c) - {origin_y}), "
-        f"with_variable('q2vt_k', array(floor((@q2vt_s0 - @q2vt_r - {p!r}) / {d!r}), "
-        f"ceil((@q2vt_s0 + @q2vt_r - {p!r}) / {d!r})), "
+        f"with_variable('{reach_name}', {reach_value}, "
+        f"with_variable('q2vt_s0', {nx} * (x(@q2vt_c) - {origin_x}) + {ny} * (y(@q2vt_c) - {origin_y}), "
+        f"with_variable('q2vt_k', array(floor((@q2vt_s0 - {reach} - {p!r}) / {d}), "
+        f"ceil((@q2vt_s0 + {reach} - {p!r}) / {d})), "
         f"if(@q2vt_k[1] - @q2vt_k[0] > {MAX_HATCH_LINES}, NULL, "
         # Only the clipped line work (or strips): a line that merely touches
         # the polygon at a vertex (the k = 0 line through the bounding box
@@ -398,35 +425,46 @@ def hatch_lines_expression(recipe: Recipe, export_crs: str = "EPSG:3857") -> str
     crs = recipe.param("crs")
     if not d or d <= 0:
         raise ValueError("Hatch spacing must be positive")
-    angle = recipe.param("angle", 0.0)
     margin = 2.0 * recipe.param("bleed", 0.0)
-    offset = math.fmod(recipe.param("offset", 0.0), d)
+    offset = recipe.param("offset", 0.0)
+    values = _hatch_values(recipe)[4]
+    if values is not None:  # the feature's (and the first line's distance from the top)
+        step = values[1]
+        values = values[:2] + (
+            f"{margin!r} + {offset!r} % {step} - if({offset!r} % {step} > {step} / 2, {step}, 0)",)
+    offset = math.fmod(offset, d)
     if offset > d / 2.0:
         offset -= d
+    d, angle = _hatch_values(recipe)[:2]
+    first = repr(margin + offset) if values is None else "@q2vt_h[2]"
     chunk = HATCH_CHUNK_LINES
     origin = "make_point(0, 0)"
     geom = "@geometry" if crs == export_crs else f"transform(@geometry, '{export_crs}', '{crs}')"
     clip_open, clip_close = ("intersection(@q2vt_p, ", ")") if recipe.param("clip") == "shape" \
         else ("", "")
-    y = f"y_max(@q2vt_b) + {margin + offset!r} - @element * {d!r}"
+    y = f"y_max(@q2vt_b) + {first} - @element * {d}"
     part = (
-        f"with_variable('q2vt_b', bounds(rotate(@element, {angle!r}, {origin})), "
+        f"with_variable('q2vt_b', bounds(rotate(@element, {angle}, {origin})), "
         f"with_variable('q2vt_p', @element, "
-        f"with_variable('q2vt_n', floor((y_max(@q2vt_b) - y_min(@q2vt_b) + {2.0 * margin!r}) / {d!r} + 1e-9), "
+        f"with_variable('q2vt_n', floor((y_max(@q2vt_b) - y_min(@q2vt_b) + {2.0 * margin!r}) / {d} + 1e-9), "
         f"collect_geometries(array_prepend(array_foreach(generate_series(0, @q2vt_n, {chunk}), "
         f"{clip_open}rotate(collect_geometries(array_foreach("
         f"generate_series(@element, min(@q2vt_n, @element + {chunk - 1})), "
         f"make_line(make_point(x_min(@q2vt_b) - {margin!r}, {y}), "
-        f"make_point(x_max(@q2vt_b) + {margin!r}, {y})))), {-angle!r}, {origin}){clip_close}), "
+        f"make_point(x_max(@q2vt_b) + {margin!r}, {y})))), -{angle}, {origin}){clip_close}), "
         f"geom_from_wkt('MULTILINESTRING EMPTY'))))))"
     )
     # Only the line work (see hatch_expression); NULL past MAX_HATCH_LINES.
+    # One variable for the feature's values and geometry: every nesting level
+    # counts (hatch_expression).
+    g, variable, value = ("@q2vt_g", "q2vt_g", geom) if values is None else \
+        ("@q2vt_h[3]", "q2vt_h", f"array({', '.join(values)}, {geom})")
     body = (
-        f"with_variable('q2vt_g', {geom}, "
-        f"if((sqrt(bounds_width(@q2vt_g)^2 + bounds_height(@q2vt_g)^2) + {2.0 * margin!r}) / {d!r} "
+        f"with_variable('{variable}', {value}, "
+        f"if((sqrt(bounds_width({g})^2 + bounds_height({g})^2) + {2.0 * margin!r}) / {d} "
         f"> {MAX_HATCH_LINES}, NULL, "
         f"collect_geometries(array_filter(geometries_to_array(collect_geometries(array_prepend("
-        f"array_foreach(geometries_to_array(@q2vt_g), {part}), "
+        f"array_foreach(geometries_to_array({g}), {part}), "
         f"geom_from_wkt('MULTILINESTRING EMPTY')))), "
         f"geometry_type(@element) = 'Line' AND NOT is_empty(@element)))))"
     )

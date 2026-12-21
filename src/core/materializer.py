@@ -58,7 +58,7 @@ from .fidelity import materialize as mat
 from .fidelity.diagnostics import DiagnosticCollector, Severity
 from .fidelity.units import MERCATOR_UNITS_PER_DEGREE, physical_factor, normalize_unit, MM, PERCENT
 from .fidelity.zoom import WEB_MERCATOR_TOP_SCALE
-from .fidelity.line_effects import MODIFIER_ONLY
+from .fidelity.line_effects import MODIFIER_ONLY, classify as classify_effects
 
 
 def replace_symbol_layer(symbol, layer, index: int = 0) -> None:
@@ -101,6 +101,12 @@ def inherit_opacity(parent, symbol):
         f"{terms[1]} * {terms[0]} / 100"))
     symbol.setOpacity(1.0)
     return symbol
+
+
+def _dd_offset(layer) -> bool:
+    """Whether a simple line's offset is data-defined."""
+    return layer.layerType() == "SimpleLine" and \
+        layer.dataDefinedProperties().isActive(QgsSymbolLayer.Property.PropertyOffset)
 
 
 def _flag_names(flags) -> set:
@@ -208,6 +214,22 @@ def _limited(scale) -> bool:
     mm or a scale range)."""
     return bool(scale.minScale or scale.maxScale or scale.minSizeMMEnabled
                 or scale.maxSizeMMEnabled)
+
+
+def _projected(geometry, transform) -> bool:
+    """Transform ``geometry`` in place (None: as it is); False for one that
+    reaches beyond where the projection is defined (a world layer's polar
+    vertex in a national CRS): its infinite size made the size estimates
+    fail and stopped the whole export."""
+    from qgis.core import QgsCsException  # pylint: disable=import-outside-toplevel
+    if transform is None:
+        return True
+    try:
+        geometry.transform(transform)
+    except QgsCsException:
+        return False
+    bounds = geometry.boundingBox()
+    return math.isfinite(bounds.width()) and math.isfinite(bounds.height())
 
 
 def _enum_value(value) -> int:
@@ -362,7 +384,9 @@ class SymbolMaterializer:
                 return large
         if kind == "FontMarker":
             return self._glyph_marker(flat_rule, layer)
-        if kind == "SimpleLine" and (layer.trimDistanceStart() or layer.trimDistanceEnd()):
+        if kind == "SimpleLine" and (layer.trimDistanceStart() or layer.trimDistanceEnd() or any(
+                layer.dataDefinedProperties().isActive(key) for key in (
+                    QgsSymbolLayer.Property.PropertyTrimStart, QgsSymbolLayer.Property.PropertyTrimEnd))):
             trimmed = self._trim_line(flat_rule, layer)
             if trimmed is not None:
                 return trimmed
@@ -378,16 +402,19 @@ class SymbolMaterializer:
                 dashes = self._dash_segments(flat_rule, layer)
             if dashes is not None:
                 return dashes
+            # A data-defined offset replaces the static one: the style's
+            # line-offset reads it (moved by the static one here, the line
+            # was offset twice).
             if flat_rule.get_attr("g") == 1 and abs(layer.offset()) > 1e-9 \
-                    and self._offset_in_map_units(layer) is not None:
+                    and not _dd_offset(layer) and self._offset_in_map_units(layer) is not None:
                 return self._offset_line(flat_rule, layer)
             if flat_rule.get_attr("g") == 1 and abs(layer.offset()) > 1e-9 \
-                    and _to_mm(layer.offset(), layer.offsetUnit()) is not None:
+                    and not _dd_offset(layer) and _to_mm(layer.offset(), layer.offsetUnit()) is not None:
                 offsets = self._screen_offset_line(flat_rule, layer)
                 if offsets is not None:
                     return offsets
         if kind in ("SimpleLine", "MarkerLine", "HashLine") and flat_rule.get_attr("g") == 2 \
-                and (abs(layer.offset()) > 1e-9 or _ring_filter(layer)):
+                and (abs(layer.offset()) > 1e-9 or _ring_filter(layer) or _dd_offset(layer)):
             outline = self._polygon_outline_offset(flat_rule, layer)
             if outline is not None:
                 return outline
@@ -986,7 +1013,9 @@ class SymbolMaterializer:
         rule = flat_rule.derive()
         clone = rule.rule.symbol().symbolLayer(0)
         params = [("ring_filter", _ring_filter(layer)), ("crs", crs)]
-        if abs(layer.offset()) <= 1e-9:
+        if _dd_offset(layer):  # each feature's, by the browser
+            params.append(("rhr", True))
+        elif abs(layer.offset()) <= 1e-9:
             clone.setOffset(0.0)
         elif normalize_unit(layer.offsetUnit()) == "map":
             params.append(("offset", float(layer.offset())))
@@ -1142,8 +1171,8 @@ class SymbolMaterializer:
             geometry = feature.geometry()
             if geometry.isEmpty():
                 continue
-            if transform is not None:
-                geometry.transform(transform)
+            if not _projected(geometry, transform):
+                continue
             for part in geometry.constParts():
                 if not hasattr(part, "exteriorRing"):
                     continue
@@ -1255,6 +1284,10 @@ class SymbolMaterializer:
                 line.setCustomDashPatternUnit(unit)
                 line.setCustomDashPatternMapUnitScale(layer.widthMapUnitScale())
 
+        for key in (P.PropertyStrokeWidth, P.PropertyOffset):  # the static ones (reported above)
+            if props.isActive(key):
+                line.setDataDefinedProperty(key, QgsProperty())
+
         def report_line(where: str):
             if mixed or offset > 0:
                 self._report("Q2VT_SYMBOL_APPROXIMATE",
@@ -1277,8 +1310,7 @@ class SymbolMaterializer:
                                         layer.color(), Qt.PenStyle.NoPen)
         if props.isActive(P.PropertyStrokeColor):
             fill.setDataDefinedProperty(P.PropertyFillColor, QgsProperty(props.property(P.PropertyStrokeColor)))
-        symbol = QgsFillSymbol([fill])
-        symbol.setOpacity(flat_rule.rule.symbol().opacity())
+        symbol = inherit_opacity(flat_rule.rule.symbol(), QgsFillSymbol([fill]))
         join = {Qt.PenJoinStyle.BevelJoin: "bevel", Qt.PenJoinStyle.RoundJoin: "round"}.get(
             layer.penJoinStyle(), "miter")
 
@@ -1365,8 +1397,8 @@ class SymbolMaterializer:
                 geometry = feature.geometry()
                 if geometry is None or geometry.isEmpty():
                     continue
-                if transform is not None:
-                    geometry.transform(transform)
+                if not _projected(geometry, transform):
+                    continue
                 longest = max(longest, geometry.length())
             cache[layer.id()] = longest
         return cache[layer.id()]
@@ -1554,8 +1586,8 @@ class SymbolMaterializer:
             geometry = feature.geometry()
             if geometry.isEmpty():
                 continue
-            if transform is not None:
-                geometry.transform(transform)
+            if not _projected(geometry, transform):
+                continue
             for line in _offset_lines(geometry):
                 points = [(line.xAt(i), line.yAt(i)) for i in range(line.numPoints())]
                 points = [p for i, p in enumerate(points) if i == 0 or p != points[i - 1]]
@@ -1789,8 +1821,7 @@ class SymbolMaterializer:
         for key in (P.PropertyFillColor, P.PropertyStrokeColor, P.PropertyStrokeWidth):
             if props.isActive(key):
                 fill.setDataDefinedProperty(key, QgsProperty(props.property(key)))
-        symbol = QgsFillSymbol([fill])
-        symbol.setOpacity(flat_rule.rule.symbol().opacity())
+        symbol = inherit_opacity(flat_rule.rule.symbol(), QgsFillSymbol([fill]))
         recipe = mat.glyph_recipe(wkt, angle, self.project_crs or crs_ref(flat_rule.layer.crs()))
         return [self._with_symbol(flat_rule, symbol, 2, 3, recipe)]
 
@@ -1805,7 +1836,7 @@ class SymbolMaterializer:
         centroid fill's marker) as its shape around the point, from the zoom
         where it reaches LARGE_MARKER_PX; a sprite below that zoom."""
         from qgis.core import QgsFillSymbol, QgsSimpleFillSymbolLayer  # pylint: disable=import-outside-toplevel
-        anchor, all_parts, opacity = "", True, flat_rule.rule.symbol().opacity()
+        anchor, all_parts, marker = "", True, None
         marker_layer = layer
         if layer.layerType() == "CentroidFill":
             marker = layer.subSymbol()
@@ -1817,7 +1848,6 @@ class SymbolMaterializer:
             marker_layer = marker.symbolLayer(0)
             anchor = "surface" if layer.pointOnSurface() else "centroid"
             all_parts = bool(layer.pointOnAllParts())
-            opacity *= marker.opacity()
         elif flat_rule.get_attr("g") != 0:
             return None
         if marker_layer.layerType() != "SimpleMarker" or \
@@ -1825,10 +1855,8 @@ class SymbolMaterializer:
                 _limited(marker_layer.sizeMapUnitScale()) or \
                 marker_layer.offset().x() or marker_layer.offset().y():
             return None
-        effect = marker_layer.paintEffect()
-        if effect is not None and effect.enabled() and \
-                type(effect).__name__ not in ("QgsEffectStack", "QgsDefaultPaintEffect"):
-            return None
+        if any(classify_effects(marker_layer)) or marker is not None and any(classify_effects(layer)):
+            return None  # a glow or a shadow: only the sprite has it
         props = marker_layer.dataDefinedProperties()
         if any(props.isActive(k) for k in props.propertyKeys()):
             return None
@@ -1870,12 +1898,11 @@ class SymbolMaterializer:
         if marker_layer.color().alpha() > 0:
             area = QgsSimpleFillSymbolLayer(marker_layer.color())
             area.setStrokeStyle(Qt.PenStyle.NoPen)
-            symbol = QgsFillSymbol([area])
-            symbol.setOpacity(opacity)
+            symbol = inherit_opacity(flat_rule.rule.symbol(), inherit_opacity(marker, QgsFillSymbol([area])))
             shapes.append(self._with_symbol(flat_rule, symbol, 2, 3, recipe))
         if marker_layer.strokeStyle() != Qt.PenStyle.NoPen and marker_layer.strokeColor().alpha() > 0:
-            symbol = QgsLineSymbol([self._fill_stroke_as_line(fill)])
-            symbol.setOpacity(opacity)
+            symbol = inherit_opacity(flat_rule.rule.symbol(), inherit_opacity(
+                marker, QgsLineSymbol([self._fill_stroke_as_line(fill)])))
             shapes.append(self._with_symbol(flat_rule, symbol, 1, 4, recipe))
         if not shapes:
             return None
@@ -2110,8 +2137,8 @@ class SymbolMaterializer:
             geometry = feature.geometry()
             if geometry is None or geometry.isEmpty():
                 continue
-            if transform is not None:
-                geometry.transform(transform)
+            if not _projected(geometry, transform):
+                continue
             count += 1
             area += geometry.area()
             length += geometry.length()
@@ -2304,6 +2331,14 @@ class SymbolMaterializer:
             self._map_units(layer.offsetY(), layer.offsetYUnit(), "offset", flat_rule, dy,
                             period * dy))
 
+    def _report_marker_effects(self, flat_rule: FlattenedRule, marker) -> None:
+        """Pattern markers drawn as geometry (cut at the polygon's edge)
+        have no glow or shadow."""
+        names = sorted({name for group in classify_effects(marker.symbolLayer(0)) for name in group})
+        if names:
+            self._report("Q2VT_UNSUPPORTED_EFFECT",
+                         f"Paint effects {', '.join(names)} of pattern markers are not drawn.", flat_rule)
+
     def _point_grid(self, flat_rule: FlattenedRule, layer) -> List[FlattenedRule]:
         marker = layer.subSymbol()
         if marker is None:
@@ -2312,9 +2347,11 @@ class SymbolMaterializer:
         clip = enum_int(layer.clipMode()) if hasattr(layer, "clipMode") else 1
         strokes = self._stroke_marker(marker)
         if strokes is not None and not layer.angle():
+            self._report_marker_effects(flat_rule, marker)
             return self._stroke_grid(flat_rule, layer, marker, strokes, clip)
         closed = self._closed_marker(marker)
         if closed is not None and not layer.angle() and clip == enum_int(Qgis.MarkerClipMode.Shape):
+            self._report_marker_effects(flat_rule, marker)
             return self._shape_grid(flat_rule, layer, marker, closed)
         if clip == enum_int(Qgis.MarkerClipMode.CompletelyWithin):
             if normalize_unit(marker.sizeUnit()) == "map":
@@ -3380,7 +3417,7 @@ class SymbolMaterializer:
         if other:
             self._report("Q2VT_UNSUPPORTED_EFFECT",
                          f"Paint effects {', '.join(sorted(set(other)))} are not drawn.", flat_rule)
-        opacity = flat_rule.rule.symbol().opacity()
+        parent = flat_rule.rule.symbol()
         width_px = width_mm * 96.0 / 25.4
         world = 2 * math.pi * 6378137.0
         # Geometry grid of the last tiles (4096 units per 512 px tile, 8192
@@ -3407,28 +3444,26 @@ class SymbolMaterializer:
             reach = fx.outer_extent_px(layer, to_px)
             tolerance_px = max(0.5, reach / 8.0)
             for rule, tolerance in zoom_rules(tolerance_px):
-                symbol = QgsLineSymbol([fx.with_effects(layer, fx.OUTER_EFFECTS)])
-                symbol.setOpacity(opacity)
+                symbol = inherit_opacity(parent, QgsLineSymbol([fx.with_effects(layer, fx.OUTER_EFFECTS)]))
                 derived = self._with_symbol(rule, symbol, 1, 1, mat.Recipe(
                     "simplified", params=(("tolerance", tolerance),)))
                 derived.effect_role = "outer"
                 rules.append(derived)
         spec = fx.inner_effect_spec(layer, width_px) if inner else None
         if spec is None:  # inner effects draw the whole line (their ends layer)
-            symbol = QgsLineSymbol([fx.with_effects(layer, ())])
-            symbol.setOpacity(opacity)
+            symbol = inherit_opacity(parent, QgsLineSymbol([fx.with_effects(layer, ())]))
             main = self._with_symbol(flat_rule, symbol, 1, 2)
             main.effect_role = "none"
             rules.append(main)
         else:
-            spec["opacity"] = opacity
+            spec["opacity"] = parent.opacity()  # (a data-defined one: read from the strips' symbol)
             spec["cap"] = {Qt.PenCapStyle.FlatCap: "butt", Qt.PenCapStyle.SquareCap: "square"
                            }.get(layer.penCapStyle(), "round")
             # The direction is taken over one line width at the zoom (a line
             # zigzagging within its own width is shaded as QGIS shades it: as
             # a straight band).
             for rule, window in zoom_rules(width_px):
-                symbol = QgsLineSymbol([fx.with_effects(layer, ())])
+                symbol = inherit_opacity(parent, QgsLineSymbol([fx.with_effects(layer, ())]))
                 strips = self._with_symbol(rule, symbol, 1, 3, mat.Recipe(
                     "direction_runs", params=(("buckets", spec["buckets"]), ("window", window))))
                 strips.inner_effect = spec
@@ -3753,6 +3788,7 @@ class SymbolMaterializer:
             line.setPenJoinStyle(Qt.PenJoinStyle.RoundJoin)
             symbol = QgsLineSymbol([line])
             symbol.setOpacity(opacity)
+            inherit_opacity(rule.rule.symbol(), symbol)
             out.append(self._with_symbol(rule, symbol, 1, 1, body_recipe))
         shapes = {0: QgsEllipseSymbolLayer.Shape.Triangle,
                   1: QgsEllipseSymbolLayer.Shape.RightHalfTriangle,
@@ -3784,6 +3820,7 @@ class SymbolMaterializer:
                 mat.marker_rotation_expression(90.0)))
             symbol = QgsMarkerSymbol([head])
             symbol.setOpacity(opacity)
+            inherit_opacity(rule.rule.symbol(), symbol)
             recipe = head_recipe if backward is None else mat.Recipe(
                 head_recipe.kind, params=head_recipe.params + (("backward", backward),))
             out.append(self._with_symbol(rule, symbol, 0, 1, recipe))
@@ -4200,8 +4237,7 @@ class SymbolMaterializer:
                                             ramp.color(1.0), Qt.PenStyle.NoPen)
             fill.setOffset(layer.offset())
             fill.setOffsetUnit(layer.offsetUnit())
-            symbol = QgsFillSymbol([fill])
-            symbol.setOpacity(flat_rule.rule.symbol().opacity())
+            symbol = inherit_opacity(flat_rule.rule.symbol(), QgsFillSymbol([fill]))
             rules.append(self._with_symbol(inner, symbol, 2, 1))
             # A limit of the overzoomed tiles (bands under one unit of their
             # grid cannot be drawn), not of the conversion: noted, not a loss
@@ -4246,7 +4282,10 @@ class SymbolMaterializer:
         # get no hatch at all). Counted over the whole layer, also for a rule
         # drawing some of its features: on the safe side.
         _, _, count, diagonals = self._layer_totals(flat_rule.layer)
-        if self._over_budget(flat_rule, diagonals / spacing + 5 * count, "Hatch"):
+        values = self._hatch_expressions(flat_rule, layer)
+        lines = self._data_defined_hatch_lines(flat_rule.layer, *values["spacing_expr"], spacing) \
+            if "spacing_expr" in values else diagonals / spacing
+        if self._over_budget(flat_rule, lines + 5 * count, "Hatch"):
             return None
         crs = self.project_crs or crs_ref(flat_rule.layer.crs())
         symbol = sub.clone()
@@ -4267,9 +4306,9 @@ class SymbolMaterializer:
                 bleed=self._hatch_bleed(flat_rule, sub),
                 # A data-defined clip mode is read as clipped to the shape.
                 clip="none" if mode == _enum_value(Qgis.LineClipMode.NoClipping) and not clip_by_data
-                else "shape")
+                else "shape", **values)
         else:
-            recipe = mat.hatch_recipe(layer.lineAngle(), spacing, offset, crs, "feature")
+            recipe = mat.hatch_recipe(layer.lineAngle(), spacing, offset, crs, "feature", **values)
             inherit_opacity(flat_rule.rule.symbol(), symbol)
         if painter:
             # Clipped at the painter, QGIS paints nothing of the hatch
@@ -4283,6 +4322,57 @@ class SymbolMaterializer:
         if by_line:
             return [lines]
         return self._hatch_strips(flat_rule, layer, lines, spacing, offset, crs) or [lines]
+
+    def _hatch_expressions(self, flat_rule: FlattenedRule, layer) -> dict:
+        """A line pattern's data-defined angle and distance, evaluated for
+        each feature (mat.hatch_recipe); one following the map scale or the
+        view keeps the static value (reported)."""
+        from qgis.core import QgsExpression  # pylint: disable=import-outside-toplevel
+        P = QgsSymbolLayer.Property
+        props, out = layer.dataDefinedProperties(), {}
+        for name, key in (("angle_expr", P.PropertyLineAngle), ("spacing_expr", P.PropertyLineDistance)):
+            if not props.isActive(key):
+                continue
+            text = props.property(key).asExpression()
+            if set(QgsExpression(text).referencedVariables()) & (set(SCALE_VARIABLES) | map_view.VIEW_VARIABLES):
+                self._report("Q2VT_DDP_NO_EMITTER",
+                             "LinePatternFill: a data-defined angle or distance following the map "
+                             "scale has no browser equivalent; the static value is used.", flat_rule)
+                continue
+            out[name] = text if name == "angle_expr" else \
+                (text, self._scaled_map_distance(1.0, layer.distanceUnit()))
+        return out
+
+    def _data_defined_hatch_lines(self, layer, text: str, factor: float, spacing: float) -> float:
+        """Hatch lines of a layer whose spacing is data-defined, for the
+        budget: each feature's bounding box diagonal over its spacing."""
+        from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform,  # pylint: disable=import-outside-toplevel
+                               QgsExpression, QgsExpressionContext, QgsExpressionContextUtils,
+                               QgsFeatureRequest)
+        expression = QgsExpression(text)
+        context = QgsExpressionContext(QgsExpressionContextUtils.globalProjectLayerScopes(layer))
+        context.setFields(layer.fields())
+        expression.prepare(context)
+        transform = None
+        if self.project_crs and crs_ref(layer.crs()) != self.project_crs:
+            transform = QgsCoordinateTransform(layer.crs(), QgsCoordinateReferenceSystem(self.project_crs),
+                                               QgsProject.instance())
+        request = QgsFeatureRequest().setSubsetOfAttributes(
+            sorted(expression.referencedColumns() - {""}), layer.fields())
+        lines = 0.0
+        for feature in layer.getFeatures(request):
+            geometry = feature.geometry()
+            if geometry.isEmpty() or not _projected(geometry, transform):
+                continue
+            context.setFeature(feature)
+            try:
+                distance = float(expression.evaluate(context)) * factor
+            except (TypeError, ValueError):
+                distance = spacing
+            if distance > 0:
+                bounds = geometry.boundingBox()
+                lines += math.hypot(bounds.width(), bounds.height()) / distance
+        return lines
 
     def _hatch_bleed(self, flat_rule: FlattenedRule, sub) -> float:
         """QgsSymbolLayerUtils::estimateMaxSymbolBleed of a hatch's line

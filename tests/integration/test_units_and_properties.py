@@ -676,3 +676,62 @@ def test_a_text_format_property_makes_no_field_and_is_reported(plugin):
                        on_format=True)
     assert DataDefinedPropertiesFetcher(rule, 1000, diagnostics=diagnostics).fetch() == []
     assert diagnostics.by_code("Q2VT_DDP_NO_EMITTER")
+
+
+def _generated_values(plugin, prop, key, values):
+    """What the generated field of ``prop`` on a marker holds per value, and
+    whether the property left on the symbol has no assistant."""
+    from qgis.core import QgsExpression, QgsExpressionContext, QgsFeature, QgsField, QgsFields, \
+        QgsMarkerSymbol, QgsSimpleMarkerSymbolLayer
+    from qgis.PyQt.QtCore import QVariant
+    from q2vt_plugin.src.core.ddp_fetcher import DataDefinedPropertiesFetcher  # pylint: disable=import-error
+    layer = QgsSimpleMarkerSymbolLayer()
+    layer.setDataDefinedProperty(key, prop)
+    symbol = QgsMarkerSymbol([layer])
+    fields = DataDefinedPropertiesFetcher(symbol, 0).fetch()
+    assert len(fields) == 1
+    expression = QgsExpression(fields[0][1])
+    assert not expression.hasParserError(), expression.parserErrorString()
+    source = QgsFields()
+    source.append(QgsField("v", QVariant.Double))
+    out = []
+    for value in values:
+        feature, context = QgsFeature(source), QgsExpressionContext()
+        feature.setAttributes([value])
+        context.setFeature(feature)
+        context.setFields(source)
+        out.append(expression.evaluate(context))
+        assert not expression.hasEvalError(), expression.evalErrorString()
+    collection = symbol.symbolLayer(0).dataDefinedProperties()
+    return out, collection.property(key).transformer() is None
+
+
+def test_a_size_assistant_is_applied_once(plugin):
+    """The generated field holds the assistant's size; with the assistant
+    kept on the property it scaled that size again, and the sprite (drawn
+    without the field) got its size for NULL, 0: an invisible marker."""
+    from qgis.core import QgsProperty, QgsSizeScaleTransformer, QgsSymbolLayer
+    prop = QgsProperty.fromField("v")
+    prop.setTransformer(QgsSizeScaleTransformer(QgsSizeScaleTransformer.ScaleType.Linear, 0, 100, 1, 11))
+    values, plain = _generated_values(plugin, prop, QgsSymbolLayer.Property.PropertySize, [0.0, 50.0, 100.0])
+    assert [float(v) for v in values] == pytest.approx([1, 6, 11])
+    assert plain
+
+
+@pytest.mark.parametrize("name", ["", "no such ramp"])
+def test_a_colour_assistant_keeps_a_ramp_without_a_name(plugin, name):
+    """QGIS writes the assistant by its ramp's name; an edited ramp has
+    none in the style and every feature kept the static colour."""
+    from qgis.core import QgsColorRampTransformer, QgsGradientColorRamp, QgsProperty, QgsSymbolLayer
+    from qgis.PyQt.QtGui import QColor
+    transformer = QgsColorRampTransformer(0, 100, QgsGradientColorRamp(QColor("#ff0000"), QColor("#0000ff")))
+    transformer.setRampName(name)
+    transformer.setNullColor(QColor("#00ff00"))
+    prop = QgsProperty.fromField("v")
+    prop.setTransformer(transformer)
+    values, plain = _generated_values(plugin, prop, QgsSymbolLayer.Property.PropertyFillColor,
+                                     [0.0, 50.0, 100.0, None])
+    colours = [QColor(v[:7]) for v in values]  # #rrggbbaa
+    assert [(c.red(), c.green(), c.blue()) for c in colours] == \
+        [(255, 0, 0), (pytest.approx(127, abs=1), 0, pytest.approx(127, abs=1)), (0, 0, 255), (0, 255, 0)]
+    assert plain
