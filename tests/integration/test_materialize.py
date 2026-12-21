@@ -3641,3 +3641,34 @@ def test_data_defined_line_offset_replaces_the_static_one(plugin, tmp_path, kind
                 ring = geometry.asMultiPolyline()[0] if geometry.isMultipart() else geometry.asPolyline()
                 area = sum(p.x() * q.y() - q.x() * p.y() for p, q in zip(ring, ring[1:]))
                 assert area < 0
+
+
+@pytest.mark.parametrize("name", ["hatch", "markers"])
+def test_a_feature_outside_the_projection_does_not_stop_the_export(plugin, tmp_path, name):
+    """A world layer reaching the pole in a national CRS: the polygon's or
+    line's size was infinite there and the export raised OverflowError."""
+    from qgis.core import QgsCoordinateReferenceSystem, QgsProject
+    from q2vt_plugin.src.core.rules_flattener import RulesFlattener
+    from fidelity.diagnostics import DiagnosticCollector
+    kind = "Polygon" if name == "hatch" else "LineString"
+    layer = QgsVectorLayer(f"{kind}?crs=EPSG:4326", "world", "memory")
+    features = []
+    for wkt in {"hatch": ["POLYGON((-180 -90, 180 -90, 180 -70, 0 -65, -180 -70, -180 -90))",
+                          "POLYGON((0 45, 4 45, 4 48, 0 45))"],
+                "markers": ["LINESTRING(10 -90, 10 90)", "LINESTRING(0 45, 1 46, 4 46)"]}[name]:
+        feature = QgsFeature()
+        feature.setGeometry(QgsGeometry.fromWkt(wkt))
+        features.append(feature)
+    layer.dataProvider().addFeatures(features)
+    layer.updateExtents()
+    if name == "hatch":
+        symbol = _map_unit_hatch(20, 20000)
+    else:
+        line = QgsMarkerLineSymbolLayer(True, 6)
+        symbol = QgsLineSymbol([line])
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    reset_project(layer)
+    QgsProject.instance().setCrs(QgsCoordinateReferenceSystem("EPSG:2154"))
+    rules = RulesFlattener(4, 6, str(tmp_path), QgsProcessingFeedback(),
+                           DiagnosticCollector()).flatten_all_rules()
+    assert any(rule.recipe is not None for rule in rules)

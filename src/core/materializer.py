@@ -216,6 +216,22 @@ def _limited(scale) -> bool:
                 or scale.maxSizeMMEnabled)
 
 
+def _projected(geometry, transform) -> bool:
+    """Transform ``geometry`` in place (None: as it is); False for one that
+    reaches beyond where the projection is defined (a world layer's polar
+    vertex in a national CRS): its infinite size made the size estimates
+    fail and stopped the whole export."""
+    from qgis.core import QgsCsException  # pylint: disable=import-outside-toplevel
+    if transform is None:
+        return True
+    try:
+        geometry.transform(transform)
+    except QgsCsException:
+        return False
+    bounds = geometry.boundingBox()
+    return math.isfinite(bounds.width()) and math.isfinite(bounds.height())
+
+
 def _enum_value(value) -> int:
     return int(getattr(value, "value", value))
 
@@ -1155,8 +1171,8 @@ class SymbolMaterializer:
             geometry = feature.geometry()
             if geometry.isEmpty():
                 continue
-            if transform is not None:
-                geometry.transform(transform)
+            if not _projected(geometry, transform):
+                continue
             for part in geometry.constParts():
                 if not hasattr(part, "exteriorRing"):
                     continue
@@ -1378,8 +1394,8 @@ class SymbolMaterializer:
                 geometry = feature.geometry()
                 if geometry is None or geometry.isEmpty():
                     continue
-                if transform is not None:
-                    geometry.transform(transform)
+                if not _projected(geometry, transform):
+                    continue
                 longest = max(longest, geometry.length())
             cache[layer.id()] = longest
         return cache[layer.id()]
@@ -1567,8 +1583,8 @@ class SymbolMaterializer:
             geometry = feature.geometry()
             if geometry.isEmpty():
                 continue
-            if transform is not None:
-                geometry.transform(transform)
+            if not _projected(geometry, transform):
+                continue
             for line in _offset_lines(geometry):
                 points = [(line.xAt(i), line.yAt(i)) for i in range(line.numPoints())]
                 points = [p for i, p in enumerate(points) if i == 0 or p != points[i - 1]]
@@ -2123,8 +2139,8 @@ class SymbolMaterializer:
             geometry = feature.geometry()
             if geometry is None or geometry.isEmpty():
                 continue
-            if transform is not None:
-                geometry.transform(transform)
+            if not _projected(geometry, transform):
+                continue
             count += 1
             area += geometry.area()
             length += geometry.length()
