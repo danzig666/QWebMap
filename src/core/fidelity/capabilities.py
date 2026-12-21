@@ -206,7 +206,8 @@ _REGISTRY: Dict[str, Capability] = {c.qgis_type: c for c in [
                 "along the edges differ from QGIS's, which change as the view moves.",
                 "\"Shape\" clipping: line, cross and closed simple markers are exported as "
                 "clipped geometry (cut at the edge like QGIS); other markers are drawn whole "
-                "when their centre is inside."),
+                "when their centre is inside.",
+                "Paint effects of markers exported as geometry are not drawn (reported)."),
                ("tests/integration/test_sprites.py", "tests/integration/test_materialize.py")),
     Capability("SVGFill", "pattern", Strategy.SPRITE,
                "Screen units: SVG repeat cell rendered by QGIS. Map units: grid of SVG "

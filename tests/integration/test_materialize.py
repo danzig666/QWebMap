@@ -3643,6 +3643,32 @@ def test_data_defined_line_offset_replaces_the_static_one(plugin, tmp_path, kind
                 assert area < 0
 
 
+def test_large_marker_with_a_shadow_stays_a_sprite(plugin, tmp_path):
+    """The marker's shape around the point has no effects: a drop shadow
+    vanished from the zoom where the shape took over."""
+    from qgis.core import QgsDrawSourceEffect, QgsDropShadowEffect, QgsEffectStack
+    from q2vt_plugin.src.core.rules_flattener import RulesFlattener
+    from fidelity.diagnostics import DiagnosticCollector
+    kinds = {}
+    for shadow in (False, True):
+        marker = QgsSimpleMarkerSymbolLayer(Qgis.MarkerShape.Square, 80)
+        marker.setSizeUnit(Qgis.RenderUnit.MapUnits)
+        if shadow:
+            stack, effect = QgsEffectStack(), QgsDropShadowEffect()
+            effect.setEnabled(True)
+            stack.appendEffect(effect)
+            stack.appendEffect(QgsDrawSourceEffect())
+            stack.setEnabled(True)
+            marker.setPaintEffect(stack)
+        layer = _layer("Point", ["POINT(0 0)"], str(tmp_path / f"src{shadow}.gpkg"))
+        layer.setRenderer(QgsSingleSymbolRenderer(QgsMarkerSymbol([marker])))
+        reset_project(layer)
+        rules = RulesFlattener(0, 16, str(tmp_path), QgsProcessingFeedback(),
+                               DiagnosticCollector()).flatten_all_rules()
+        kinds[shadow] = {rule.get_attr("c") for rule in rules}
+    assert kinds == {False: {0, 1, 2}, True: {0}}
+
+
 @pytest.mark.parametrize("name", ["hatch", "markers"])
 def test_a_feature_outside_the_projection_does_not_stop_the_export(plugin, tmp_path, name):
     """A world layer reaching the pole in a national CRS: the polygon's or
@@ -3672,3 +3698,16 @@ def test_a_feature_outside_the_projection_does_not_stop_the_export(plugin, tmp_p
     rules = RulesFlattener(4, 6, str(tmp_path), QgsProcessingFeedback(),
                            DiagnosticCollector()).flatten_all_rules()
     assert any(rule.recipe is not None for rule in rules)
+
+
+def test_effects_of_pattern_markers_drawn_as_geometry_are_reported(plugin, tmp_path):
+    from qgis.core import QgsDropShadowEffect
+    layer = _layer("Polygon", ["POLYGON((-90 -90, 90 -90, 90 90, -90 90, -90 -90))"], str(tmp_path / "src.gpkg"))
+    fill = _map_unit_point_pattern(20, 5)
+    effect = QgsDropShadowEffect()
+    effect.setEnabled(True)
+    marker = fill.symbolLayer(0).subSymbol()
+    marker.symbolLayer(0).setPaintEffect(effect)
+    layer.setRenderer(QgsSingleSymbolRenderer(fill))
+    _, _, diags = _export_zooms(plugin, layer, tmp_path, 14, 16, EXTENT)
+    assert diags.by_code("Q2VT_UNSUPPORTED_EFFECT")

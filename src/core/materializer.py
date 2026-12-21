@@ -58,7 +58,7 @@ from .fidelity import materialize as mat
 from .fidelity.diagnostics import DiagnosticCollector, Severity
 from .fidelity.units import MERCATOR_UNITS_PER_DEGREE, physical_factor, normalize_unit, MM, PERCENT
 from .fidelity.zoom import WEB_MERCATOR_TOP_SCALE
-from .fidelity.line_effects import MODIFIER_ONLY
+from .fidelity.line_effects import MODIFIER_ONLY, classify as classify_effects
 
 
 def replace_symbol_layer(symbol, layer, index: int = 0) -> None:
@@ -1855,10 +1855,8 @@ class SymbolMaterializer:
                 _limited(marker_layer.sizeMapUnitScale()) or \
                 marker_layer.offset().x() or marker_layer.offset().y():
             return None
-        effect = marker_layer.paintEffect()
-        if effect is not None and effect.enabled() and \
-                type(effect).__name__ not in ("QgsEffectStack", "QgsDefaultPaintEffect"):
-            return None
+        if any(classify_effects(marker_layer)) or marker is not None and any(classify_effects(layer)):
+            return None  # a glow or a shadow: only the sprite has it
         props = marker_layer.dataDefinedProperties()
         if any(props.isActive(k) for k in props.propertyKeys()):
             return None
@@ -2333,6 +2331,14 @@ class SymbolMaterializer:
             self._map_units(layer.offsetY(), layer.offsetYUnit(), "offset", flat_rule, dy,
                             period * dy))
 
+    def _report_marker_effects(self, flat_rule: FlattenedRule, marker) -> None:
+        """Pattern markers drawn as geometry (cut at the polygon's edge)
+        have no glow or shadow."""
+        names = sorted({name for group in classify_effects(marker.symbolLayer(0)) for name in group})
+        if names:
+            self._report("Q2VT_UNSUPPORTED_EFFECT",
+                         f"Paint effects {', '.join(names)} of pattern markers are not drawn.", flat_rule)
+
     def _point_grid(self, flat_rule: FlattenedRule, layer) -> List[FlattenedRule]:
         marker = layer.subSymbol()
         if marker is None:
@@ -2341,9 +2347,11 @@ class SymbolMaterializer:
         clip = enum_int(layer.clipMode()) if hasattr(layer, "clipMode") else 1
         strokes = self._stroke_marker(marker)
         if strokes is not None and not layer.angle():
+            self._report_marker_effects(flat_rule, marker)
             return self._stroke_grid(flat_rule, layer, marker, strokes, clip)
         closed = self._closed_marker(marker)
         if closed is not None and not layer.angle() and clip == enum_int(Qgis.MarkerClipMode.Shape):
+            self._report_marker_effects(flat_rule, marker)
             return self._shape_grid(flat_rule, layer, marker, closed)
         if clip == enum_int(Qgis.MarkerClipMode.CompletelyWithin):
             if normalize_unit(marker.sizeUnit()) == "map":
