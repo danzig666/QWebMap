@@ -429,3 +429,29 @@ def test_long_callout_is_whole_in_both_sheets(sg, tmp_path):
     assert one["width"] / one["pixelRatio"] == pytest.approx(802, abs=4)
     with pytest.raises(sg.SpriteRenderError, match="px wide"):
         sg.SymbolImage(line, "c", 6, path=path)
+
+
+def test_pixel_values_read_from_the_data_are_converted_for_oversampling(sg):
+    """A data-defined size in pixels went on as millimetres once the unit
+    was converted: a 5 px stroke was drawn 5 mm wide."""
+    from qgis.core import QgsProperty, QgsSymbolLayer
+    from qgis.PyQt.QtCore import QPointF
+    P, expression = QgsSymbolLayer.Property, QgsProperty.fromExpression
+
+    def image(stroke, offset, data_defined):
+        layer = QgsSimpleMarkerSymbolLayer(Qgis.MarkerShape.Square, 20)
+        for setter in (layer.setSizeUnit, layer.setStrokeWidthUnit, layer.setOffsetUnit):
+            setter(Qgis.RenderUnit.Pixels)
+        layer.setColor(QColor("red"))
+        if data_defined:
+            layer.setDataDefinedProperty(P.PropertyStrokeWidth, expression(f"{stroke}"))
+            layer.setDataDefinedProperty(P.PropertyOffset, expression(offset))
+        else:
+            layer.setStrokeWidth(stroke)
+            layer.setOffset(QPointF(4, 2))
+        return sg.SymbolImage(QgsMarkerSymbol([layer]), "m", 3).img
+    static = image(5, None, False)
+    for offset in ("'4,2'", "array(4, 2)"):
+        drawn = image(5, offset, True)
+        assert drawn.size == pytest.approx(static.size, abs=3)
+        assert drawn.getbbox() == pytest.approx(static.getbbox(), abs=3)

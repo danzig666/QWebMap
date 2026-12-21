@@ -31,7 +31,8 @@ from typing import Dict, List, Optional, Union
 from PIL import Image
 from qgis.core import (Qgis, QgsEllipseSymbolLayer, QgsExpressionContext, QgsExpressionContextScope,
                        QgsExpressionContextUtils, QgsFeature, QgsFields, QgsField,
-                       QgsFillSymbol, QgsMapToPixel, QgsMarkerSymbol, QgsRenderContext, QgsSimpleFillSymbolLayer,
+                       QgsFillSymbol, QgsMapToPixel, QgsMarkerSymbol, QgsProperty, QgsRenderContext,
+                       QgsSimpleFillSymbolLayer,
                        QgsSimpleLineSymbolLayer, QgsSimpleMarkerSymbolLayer, QgsSymbol,
                        QgsSymbolLayer)
 from qgis.PyQt.QtCore import qVersion
@@ -39,8 +40,10 @@ from qgis.PyQt.QtCore import qVersion
 from .fidelity.assets import AtlasEntry, pack, symmetric_crop_box
 from .fidelity import zoom as fidelity_zoom
 from .fidelity import map_view
+from .fidelity.qgis_expr import enclosed
 from .fidelity.render_context import with_map_distances
 from .fidelity.diagnostics import DiagnosticCollector
+from .reference_scale import _NUMERIC_PROPERTIES
 
 _QT_VERSION = int(qVersion()[0])
 if _QT_VERSION == 5:
@@ -151,9 +154,30 @@ def _pixels_to_millimeters(symbol: QgsSymbol) -> None:
             _pixels_to_millimeters(sub)
 
 
+def _scale_data_defined(layer, props, unit_getter: str, factor: float) -> None:
+    """The data-defined values in the unit ``unit_getter`` names times
+    ``factor`` (their unit changed: a 5 px stroke was drawn 5 mm wide)."""
+    for name in _NUMERIC_PROPERTIES.get(unit_getter, ()):
+        key = getattr(QgsSymbolLayer.Property, name, None)
+        if key is not None and props.isActive(key):
+            props.setProperty(key, QgsProperty.fromExpression(
+                f"{enclosed(props.property(key).asExpression())} * {factor!r}"))
+    key = QgsSymbolLayer.Property.PropertyOffset
+    if unit_getter == "offsetUnit" and props.isActive(key):
+        text = enclosed(props.property(key).asExpression())
+        if isinstance(layer.offset(), QPointF):  # "x,y" or [x, y]
+            point = "if(try(array_length(@q2vt_o)) IS NOT NULL, @q2vt_o, string_to_array(to_string(@q2vt_o), ','))"
+            text = (f"with_variable('q2vt_o', {text}, if(@q2vt_o IS NULL, NULL, "
+                    f"array_foreach({point}, to_real(@element) * {factor!r})))")
+        else:
+            text = f"{text} * {factor!r}"
+        props.setProperty(key, QgsProperty.fromExpression(text))
+
+
 def _object_pixels_to_millimeters(layer) -> None:
     """``_pixels_to_millimeters`` of one symbol layer (or buffer settings)."""
     pixels = Qgis.RenderUnit.Pixels
+    props = layer.dataDefinedProperties() if hasattr(layer, "dataDefinedProperties") else None
     for unit_getter in [name for name in dir(layer)
                         if name.endswith("Unit") and not name.startswith("set")]:
         base = unit_getter[:-len("Unit")]
@@ -175,6 +199,8 @@ def _object_pixels_to_millimeters(layer) -> None:
                 continue
             getattr(layer, setter)(value)
             getattr(layer, unit_setter)(Qgis.RenderUnit.Millimeters)
+            if props is not None:
+                _scale_data_defined(layer, props, unit_getter, 1.0 / per_mm)
         except (TypeError, AttributeError, RuntimeError):
             continue
 
