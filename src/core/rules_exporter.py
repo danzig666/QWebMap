@@ -1316,10 +1316,21 @@ class RulesExporter:
         # A copy missing features (disk full) is not cached as the layer.
         return f"{path}|layername=memory", digest.hexdigest() if complete else None
 
+    def _unusable_fid(self, layer) -> str:
+        """The name of the layer's own "fid" column when its values cannot be
+        GeoPackage feature ids (a shapefile's, repeated or text; '' if they
+        can): the step files refused such features, all of the layer's."""
+        fields = layer.fields()
+        for index, name in enumerate(fields.names()):
+            if name.lower() == "fid" and index not in layer.primaryKeyAttributes() \
+                    and not self._unique_ids(layer, name, empty=True):
+                return name
+        return ""
+
     @staticmethod
-    def _unique_ids(layer, name: str) -> bool:
+    def _unique_ids(layer, name: str, empty: bool = False) -> bool:
         """Whether the layer's field ``name`` holds whole numbers, each once
-        (usable as GeoPackage feature ids)."""
+        (usable as GeoPackage feature ids), or no value where ``empty``."""
         index = layer.fields().indexFromName(name)
         # (QVariant / QMetaType Int, UInt, LongLong, ULongLong)
         if index < 0 or enum_int(layer.fields().at(index).type()) not in (2, 3, 4, 5):
@@ -1329,6 +1340,8 @@ class RulesExporter:
         seen = set()
         for feature in layer.getFeatures(request):
             value = feature.attribute(index)
+            if empty and _is_null(value):
+                continue
             if not isinstance(value, int) or value in seen:
                 return False
             seen.add(value)
@@ -1415,7 +1428,8 @@ class RulesExporter:
             # geometry-cleaning pass AND dumps provider data to Parquet
             # in one shot. Published layers first get their stable
             # feature key, computed on the source (provider FIDs and
-            # attributes as the project has them).
+            # attributes as the project has them). (Not in a GeoPackage: see
+            # _unusable_fid.)
             source, feature_key = layer, src.feature_key
             if src.source_ids and not src.ids_in_copy:
                 # First: every step numbers the features anew (the key may
@@ -1430,6 +1444,14 @@ class RulesExporter:
                     "fieldcalculator", "native", INPUT=source, FIELD_NAME=FEATURE_KEY_FIELD,
                     FIELD_TYPE=2, FIELD_LENGTH=0, FORMULA=feature_key,
                     OUTPUT=self._temp_path("feature_key", _TEMP_LAYER_FORMAT))
+            unusable = self._unusable_fid(layer)
+            if unusable:
+                # It cannot be the feature id the GeoPackage steps make of it.
+                self._post("pushWarning", f"Layer '{src.name}': its field \"{unusable}\" holds repeated values "
+                                          "or no whole numbers; expressions reading it see NULL.")
+                source = self._run_alg_safe(
+                    "deletecolumn", "native", INPUT=source, COLUMN=[unusable],
+                    OUTPUT=self._temp_path("without_fid", _TEMP_LAYER_FORMAT))
             if src.needs_serial_read:
                 with self._serial_read_lock:
                     self._run_alg_safe(
