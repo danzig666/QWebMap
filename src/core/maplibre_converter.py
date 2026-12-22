@@ -5876,6 +5876,45 @@ class QgisMapLibreStyleExporter:
             and not symbol_layer.useCustomDashPattern() \
             and not props.property(QgsSymbolLayer.Property.PropertyStrokeWidth).isActive()
 
+    def _dashes_per_width(self, symbol_layer, dasharray, source_layer: str,
+                          min_zoom: float, max_zoom: float):
+        """``line-dasharray`` of a custom dash pattern on a line with a
+        data-defined width: QGIS's dashes keep their length whatever the
+        width, MapLibre's are multiples of it, so each distinct width has its
+        own array. Too many widths (or none that can be listed): the dashes
+        of the static width, scaled with each line's (reported)."""
+        prop = symbol_layer.dataDefinedProperties().property(QgsSymbolLayer.Property.PropertyStrokeWidth)
+        if not symbol_layer.useCustomDashPattern() or not prop or not prop.isActive() or ex.is_number(
+                PropertyExtractor.get_value_or_expression(symbol_layer.width(), prop, "number")):
+            return dasharray
+
+        def dashes(combo):
+            width = PropertyExtractor.length(max(0.0, float(combo[0])), symbol_layer.widthUnit(),
+                                             map_unit_scale=symbol_layer.widthMapUnitScale())
+            return LinePropertyExtractor.get_line_dasharray(symbol_layer, hairline(width), min_zoom, max_zoom)
+
+        def plain(value):
+            return isinstance(value, list) and value and all(ex.is_number(v) for v in value)
+        fields = sorted(c for c in QgsExpression(prop.asExpression()).referencedColumns()
+                        if c.startswith(f"{_FIELD_PREFIX}_"))
+        # (The OpenLayers viewer reads no attribute for dashes.)
+        combos = self._distinct_values(source_layer, fields) \
+            if len(fields) == 1 and getattr(self, "viewer", 0) == 0 else None
+        try:
+            arrays = {combo: dashes(combo) for combo in combos or () if combo[0] is not None}
+        except (TypeError, ValueError):
+            arrays = {None: None}
+        if combos is None or not plain(dasharray) or not all(map(plain, arrays.values())):
+            self.context.report(
+                "Q2VT_PATTERN_APPROXIMATE",
+                "Custom dashes of a line with a data-defined width: the dashes grow and shrink with "
+                "each line's width (QGIS keeps their length).", strategy=Strategy.APPROXIMATE.value)
+            return dasharray
+        key, cases = self._variant_images(fields, combos, lambda combo: ["literal", arrays[combo]])
+        if all(case == ["literal", dasharray] for case in cases[1::2]):
+            return dasharray
+        return ["match", key, *cases, ["literal", dasharray]]
+
     def _convert_simple_or_pattern_line_symbol_layer(
         self,
         symbol_layer: QgsSymbolLayer,
@@ -5930,7 +5969,8 @@ class QgisMapLibreStyleExporter:
             dasharray = LinePropertyExtractor.get_line_dasharray(
                 symbol_layer, width_px, min_zoom, max_zoom)
             if dasharray:
-                layer_def["paint"]["line-dasharray"] = dasharray
+                layer_def["paint"]["line-dasharray"] = self._dashes_per_width(
+                    symbol_layer, dasharray, source_layer_name, min_zoom, max_zoom)
 
             layer_def["layout"].update({
                 "line-cap": LinePropertyExtractor.get_line_cap(symbol_layer),
