@@ -605,3 +605,80 @@ def test_the_bundled_maplibre_fits_flagged_frames_around_their_shape():
         bundle = handle.read()
     assert "09_label_frames" in bundle.split("\n", 1)[0]
     assert '"q2vt:frame-shape"' in bundle
+
+
+@pytest.mark.parametrize("height, unit, expected", [
+    (1.0, Qgis.RenderUnit.Percentage, 1.2),  # QGIS's default: MapLibre's
+    (2.0, Qgis.RenderUnit.Percentage, 2.4),
+    (0.8, Qgis.RenderUnit.Percentage, 0.96),
+    (18.0, Qgis.RenderUnit.Points, 1.8),
+    (18.0 * 25.4 / 72, Qgis.RenderUnit.Millimeters, 1.8),
+])
+def test_the_line_height_of_the_text_format_is_kept(mc, height, unit, expected):
+    """Every label was drawn at 1.2 em a line."""
+    text_format = _settings(Qgis.LabelPlacement.OverPoint, 10, Qgis.RenderUnit.Points).format()
+    text_format.setLineHeight(height)
+    text_format.setLineHeightUnit(unit)
+    assert mc.TextPropertyExtractor.get_text_line_height(text_format) == pytest.approx(expected, abs=1e-3)
+    assert not mc.PropertyExtractor.context.diagnostics.items
+
+
+def test_a_map_unit_line_height_of_screen_text_is_reported(mc):
+    text_format = _settings(Qgis.LabelPlacement.OverPoint, 10, Qgis.RenderUnit.Points).format()
+    text_format.setLineHeight(30)
+    text_format.setLineHeightUnit(Qgis.RenderUnit.MapUnits)
+    assert mc.TextPropertyExtractor.get_text_line_height(text_format) == 1.2
+    assert mc.PropertyExtractor.context.diagnostics.by_code("Q2VT_LABEL_APPROXIMATE")
+
+
+def test_a_taller_line_height_does_not_push_a_label_from_its_point(mc):
+    """MapLibre puts half of the line height's extra beyond the outer
+    lines, QGIS none: a one-line label above its point would move up."""
+    keep = mc.TextPropertyExtractor.keep_first_line
+    above = {"text-line-height": 2.4, "text-anchor": "bottom-left", "text-offset": [0.5, -1]}
+    keep(above)
+    assert above["text-offset"] == pytest.approx([0.5, -0.4])
+    below = {"text-line-height": 2.4, "text-anchor": "top",
+             "text-offset": ["step", ["zoom"], ["literal", [0, 1]], 14, ["literal", [0, 2]]]}
+    keep(below)
+    assert below["text-offset"] == ["step", ["zoom"], ["literal", [0, 0.4]], 14, ["literal", [0, 1.4]]]
+    around = {"text-line-height": 2.4, "text-anchor": "center", "text-radial-offset": 1,
+              "text-variable-anchor": ["bottom", "left", "top"]}
+    keep(around)
+    assert around["text-variable-anchor-offset"] == ["bottom", [0, -0.4], "left", [1, 0], "top", [0, 0.4]]
+    for untouched in ({"text-line-height": 1.2, "text-anchor": "top", "text-offset": [0, 1]},
+                      {"text-line-height": 2.4, "text-anchor": "center"}):
+        before = dict(untouched)
+        keep(untouched)
+        assert untouched == before
+
+
+def test_data_defined_label_properties_nothing_reads_are_named(mc):
+    """Only the placement ones were; a data-defined underline or shadow
+    colour went without a word. Those of a part the label does not draw
+    change nothing in QGIS either."""
+    P = QgsPalLayerSettings.Property
+    settings = _settings(Qgis.LabelPlacement.OverPoint, 10, Qgis.RenderUnit.Points)
+    props = settings.dataDefinedProperties()
+    for key in (P.Size, P.Bold, P.BufferDraw, P.Underline, P.ShadowColor, P.ShapeSizeX, P.OffsetXY):
+        props.setProperty(key, QgsProperty.fromField("x"))
+    settings.setDataDefinedProperties(props)
+    unread = mc.TextPropertyExtractor.unread_part_properties
+    assert unread(settings) == ["Underline"]  # (OffsetXY: with the placement ones)
+    text_format = settings.format()
+    shadow = text_format.shadow()
+    shadow.setEnabled(True)
+    text_format.setShadow(shadow)
+    settings.setFormat(text_format)
+    assert unread(settings) == ["Underline", "ShadowColor"]
+    props = settings.dataDefinedProperties()
+    props.setProperty(P.ShapeDraw, QgsProperty.fromField("x"))  # a background for some features
+    settings.setDataDefinedProperties(props)
+    assert unread(settings) == ["Underline", "ShapeDraw", "ShapeSizeX", "ShadowColor"]
+
+
+def test_every_unread_label_property_is_a_qgis_one(mc):
+    names = [name for part in mc.TextPropertyExtractor.UNREAD_PART_PROPERTIES.values() for name in part]
+    newer = {"MaximumDistance", "TabStopDistance"}  # QGIS 3.38+ / 4
+    unknown = [name for name in names if not hasattr(QgsPalLayerSettings.Property, name)]
+    assert set(unknown) <= newer and len(names) == len(set(names))

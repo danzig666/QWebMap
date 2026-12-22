@@ -1703,21 +1703,73 @@ class TextPropertyExtractor:
         """Return ``text-halo-blur`` in pixels (0: QGIS buffers are not blurred)."""
         return 0
 
-    # Data-defined placement the extractors below do not read (static values
-    # only); ddp_fetcher writes no tile fields for them.
+    # Data-defined label properties nothing reads (the static values are
+    # used): the placement ones (ddp_fetcher writes no tile fields for them)
+    # and, by the part of the label they belong to, the others: reported only
+    # where that part (a buffer, a background...) is drawn, or may be.
     UNREAD_PLACEMENT_PROPERTIES = ("OffsetQuad", "OffsetXY", "OffsetUnits", "LabelDistance",
                                    "DistanceUnits")
+    UNREAD_PART_PROPERTIES = {
+        "": ("Underline", "Strikeout", "FontSizeUnit", "FontLetterSpacing", "FontWordSpacing",
+             "FontStretchFactor", "FontBlendMode", "FontLimitPixel", "FontMinPixel", "FontMaxPixel",
+             "MultiLineHeight", "AutoWrapLength", "TextOrientation", "NumFormat", "NumDecimals",
+             "NumPlusSign", "DirSymbDraw", "DirSymbLeft", "DirSymbRight", "DirSymbPlacement",
+             "DirSymbReverse", "CentroidWhole", "OffsetRotation", "CurvedCharAngleInOut",
+             "RepeatDistance", "RepeatDistanceUnit", "OverrunDistance", "LinePlacementOptions",
+             "LineAnchorPercent", "LineAnchorClipping", "LineAnchorType", "LineAnchorTextPoint",
+             "IsObstacle", "ObstacleFactor", "ZIndex", "PredefinedPositionOrder", "PositionPoint",
+             "AlwaysShow", "AllowDegradedPlacement", "OverlapHandling", "MaximumDistance",
+             "TabStopDistance"),
+        "buffer": ("BufferUnit", "BufferJoinStyle", "BufferBlendMode"),
+        "background": ("ShapeDraw", "ShapeKind", "ShapeSVGFile", "ShapeSizeType", "ShapeSizeX",
+                       "ShapeSizeY", "ShapeSizeUnits", "ShapeRotationType", "ShapeRotation",
+                       "ShapeOffset", "ShapeOffsetUnits", "ShapeRadii", "ShapeRadiiUnits",
+                       "ShapeStrokeWidth", "ShapeStrokeWidthUnits", "ShapeJoinStyle",
+                       "ShapeOpacity", "ShapeBlendMode"),
+        "shadow": ("ShadowDraw", "ShadowUnder", "ShadowOffsetAngle", "ShadowOffsetDist",
+                   "ShadowOffsetUnits", "ShadowRadius", "ShadowRadiusUnits", "ShadowOpacity",
+                   "ShadowScale", "ShadowColor", "ShadowBlendMode"),
+        "callout": ("CalloutDraw",),
+        "mask": ("MaskEnabled", "MaskBufferSize", "MaskBufferUnit", "MaskOpacity", "MaskJoinStyle"),
+    }
+    # The property that draws a part whose static setting is off.
+    _PART_SWITCHES = {"buffer": "BufferDraw", "background": "ShapeDraw", "shadow": "ShadowDraw",
+                      "callout": "CalloutDraw", "mask": "MaskEnabled"}
+
+    @staticmethod
+    def _active_properties(label_settings: QgsPalLayerSettings, names) -> List[str]:
+        props = label_settings.dataDefinedProperties()
+        found = []
+        for name in names:
+            key = getattr(QgsPalLayerSettings.Property, name, None)
+            prop = props.property(key) if key is not None else None
+            if prop and prop.isActive():
+                found.append(name)
+        return found
 
     @staticmethod
     def unread_placement_properties(label_settings: QgsPalLayerSettings) -> List[str]:
         """The active data-defined properties of ``UNREAD_PLACEMENT_PROPERTIES``."""
-        props = label_settings.dataDefinedProperties()
+        return TextPropertyExtractor._active_properties(
+            label_settings, TextPropertyExtractor.UNREAD_PLACEMENT_PROPERTIES)
+
+    @staticmethod
+    def unread_part_properties(label_settings: QgsPalLayerSettings) -> List[str]:
+        """The other active data-defined properties nothing reads, of the
+        parts the label draws (a shadow's colour without a shadow changes
+        nothing in QGIS either)."""
+        text_format = label_settings.format()
+        callout = label_settings.callout() if hasattr(label_settings, "callout") else None
+        mask = text_format.mask() if hasattr(text_format, "mask") else None
+        drawn = {"": True, "buffer": text_format.buffer().enabled(),
+                 "background": text_format.background().enabled(), "shadow": text_format.shadow().enabled(),
+                 "callout": callout is not None and callout.enabled(),
+                 "mask": mask is not None and mask.enabled()}
         names = []
-        for name in TextPropertyExtractor.UNREAD_PLACEMENT_PROPERTIES:
-            key = getattr(QgsPalLayerSettings.Property, name, None)
-            prop = props.property(key) if key is not None else None
-            if prop and prop.isActive():
-                names.append(name)
+        for part, properties in TextPropertyExtractor.UNREAD_PART_PROPERTIES.items():
+            if drawn[part] or TextPropertyExtractor._active_properties(
+                    label_settings, [TextPropertyExtractor._PART_SWITCHES[part]]):
+                names += TextPropertyExtractor._active_properties(label_settings, properties)
         return names
 
     @staticmethod
@@ -3632,7 +3684,11 @@ class QgisMapLibreStyleExporter:
         None: no data-defined family. An idea of QGIS2VectorTiles 4.2
         (GallPeters/QGIS2VectorTiles)."""
         from qgis.core import QgsFontUtils  # pylint: disable=import-outside-toplevel
-        prop = label_settings.dataDefinedProperties().property(QgsPalLayerSettings.Property.Family)
+        props = label_settings.dataDefinedProperties()
+        P = QgsPalLayerSettings.Property
+        if any(prop and prop.isActive() for prop in map(props.property, (P.Bold, P.Italic, P.FontStyle))):
+            return self._data_defined_faces(text_format, props, source_layer, font, dataset)
+        prop = props.property(P.Family)
         if not prop or not prop.isActive():
             return None
         value = PropertyExtractor.get_value_or_expression("", prop, "string")
@@ -3670,6 +3726,87 @@ class QgisMapLibreStyleExporter:
         if not cases:
             return None
         return ["match", ["to-string", ["get", fields[0]]], *cases, ["literal", [font]]]
+
+    def _data_defined_faces(self, text_format, props, source_layer: str, font: str,
+                            dataset: str) -> Optional[list]:
+        """``text-font`` of a data-defined bold, italic or font style (and
+        family): the font stack of each combination the label's features
+        have, as QGIS builds their font (QgsPalLayerSettings::parseTextStyle):
+        bold or italic: the family's plain face made bold / italic, whatever
+        the format's style; else the named style; false or NULL: no change."""
+        P = QgsPalLayerSettings.Property
+        kinds = {"family": (P.Family, "string", ""), "bold": (P.Bold, "boolean", False),
+                 "italic": (P.Italic, "boolean", False), "style": (P.FontStyle, "string", "")}
+        fixed, fields = {}, {}
+        for name, (key, kind, default) in kinds.items():
+            prop = props.property(key)
+            value = PropertyExtractor.get_value_or_expression(default, prop, kind) \
+                if prop and prop.isActive() else default
+            found = re.findall(r"\[\"get\", \"([^\"]+)\"\]", json.dumps(value))
+            if found:
+                fields[name] = found[0]
+            else:
+                fixed[name] = value
+
+        def stack(values):
+            family = str(values.get("family") or "").strip()
+            bold, italic, style = bool(values.get("bold")), bool(values.get("italic")), values.get("style")
+            style = str(style or "").strip()
+            if not family or not QgsFontUtils.fontFamilyOnSystem(family):
+                family = ""
+            if style.lower() == "ignore":
+                style = ""
+            if not (family or bold or italic or style):
+                return font
+            changed = QgsTextFormat(text_format)
+            qfont = QFont(changed.font())
+            if family:
+                qfont.setFamily(family)
+            if bold or italic:
+                qfont = QFont(family or qfont.family())
+                qfont.setBold(bold)
+                qfont.setItalic(italic)
+                # (Setting an unset one to False clears the font's own weight.)
+                for forced, setter in (("forcedBold", "setForcedBold"), ("forcedItalic", "setForcedItalic")):
+                    if getattr(changed, forced, lambda: False)():
+                        getattr(changed, setter)(False)
+            elif style:
+                QgsFontUtils.updateFontViaStyle(qfont, style)
+            changed.setFont(qfont)
+            name = TextPropertyExtractor.get_text_font(changed)
+            self.glyphs.setdefault(name, [])
+            if dataset not in self.glyphs[name]:
+                self.glyphs[name].append(dataset)
+            return name
+
+        names = list(fields)
+        if not names:  # the same for every feature
+            return [stack(fixed)]
+        combos = self._distinct_values(source_layer, [fields[name] for name in names])
+        if combos is None:
+            self.context.report(
+                "Q2VT_LABEL_APPROXIMATE",
+                f"Data-defined label fonts: more than {self.MAX_VARIANTS} combinations; the labels "
+                "use the format's font.")
+            return None
+
+        def text(name, value):
+            if kinds[name][1] == "boolean":  # a tile carries true / false or 1 / 0
+                return "1" if value else "0"
+            return "" if value is None else str(value)
+        cases = {}
+        for combo in combos:
+            stack_name = stack({**fixed, **dict(zip(names, combo))})
+            if stack_name != font:
+                cases["|".join(text(name, value) for name, value in zip(names, combo))] = stack_name
+        if not cases:
+            return None
+        parts = [["case", ex.to_boolean(["get", fields[name]]), "1", "0"] if kinds[name][1] == "boolean"
+                 else ["to-string", ["get", fields[name]]] for name in names]
+        key = parts[0] if len(parts) == 1 else \
+            ["concat"] + [item for part in parts for item in (part, "|")][:-1]
+        return ["match", key, *(item for value, name in cases.items()
+                                for item in (value, ["literal", [name]])), ["literal", [font]]]
 
     def _html_run_formats(self, layer_def: dict, text_format, source_layer: str, dataset: str) -> None:
         """An HTML label's sections (``fidelity.html_labels``) with each run's
@@ -6269,6 +6406,14 @@ class QgisMapLibreStyleExporter:
             self.context.report(
                 "Q2VT_DDP_NO_EMITTER",
                 f"Data-defined label placement ({', '.join(unread)}) is not available in the web "
+                "style; the static values are used.", detail=", ".join(unread))
+        unread = [name for name in TextPropertyExtractor.unread_part_properties(label_settings)
+                  # (a split label's lines are wrapped by the exporter)
+                  if name != "AutoWrapLength" or modes.get("multipart") != MULTIPART_SPLIT]
+        if unread:
+            self.context.report(
+                "Q2VT_DDP_NO_EMITTER",
+                f"Data-defined label properties ({', '.join(unread)}) are not available in the web "
                 "style; the static values are used.", detail=", ".join(unread))
 
         # Emit only the placement properties that apply to this placement

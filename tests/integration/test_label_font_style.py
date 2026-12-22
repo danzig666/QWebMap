@@ -205,3 +205,41 @@ def test_word_spacing_becomes_wider_spaces(extractor, word, letter):
     space = QFontMetricsF(probe).horizontalAdvance(" ") / 100 + letter / 9
     # The nearest whole number of spaces to QGIS's extra width.
     assert abs(spaces * space - word / 9) <= space / 2 + 1e-9
+
+
+def test_a_data_defined_bold_and_font_style(extractor, monkeypatch):
+    """Bold, italic and font style per feature were ignored (only the
+    family was read): each combination has its own font stack."""
+    from qgis.core import QgsPalLayerSettings, QgsProperty
+    from q2vt_support import font_database  # pylint: disable=import-outside-toplevel
+    if not {"Bold", "Oblique"} <= set(font_database().styles("DejaVu Sans Mono")):
+        pytest.skip("the faces of DejaVu Sans Mono are not installed")
+    exporter = _frame_exporter()
+    exporter.glyphs = {}
+    P = QgsPalLayerSettings.Property
+    text_format = _format(family="DejaVu Sans Mono")
+    settings = QgsPalLayerSettings()
+    settings.setFormat(text_format)
+    props = settings.dataDefinedProperties()
+    props.setProperty(P.Bold, QgsProperty.fromField("q2vt_property_b"))
+    props.setProperty(P.FontStyle, QgsProperty.fromField("q2vt_property_s"))
+    settings.setDataDefinedProperties(props)
+    monkeypatch.setattr(exporter, "_distinct_values", lambda _source, _fields: [
+        (1, None), (0, "Oblique"), (None, None), (1, "Oblique")])
+    default = "DejaVu Sans Mono Book"
+    fonts = exporter._data_defined_fonts(text_format, settings, "source", default, "data")  # pylint: disable=protected-access
+    cases = dict(zip(fonts[2:-1:2], (case[1][0] for case in fonts[3:-1:2])))
+    assert cases == {"1|": "DejaVu Sans Mono Bold", "0|Oblique": "DejaVu Sans Mono Oblique",
+                     "1|Oblique": "DejaVu Sans Mono Bold"}  # bold wins over the named style (QGIS)
+    assert fonts[-1] == ["literal", [default]] and set(exporter.glyphs) == set(cases.values())
+
+
+def test_the_stacks_of_a_data_defined_font_are_checked_for_glyphs(tmp_path):
+    """The words of the expression ("match") were taken for font stacks."""
+    from fidelity.validation import validate_glyphs
+    (tmp_path / "A Book").mkdir()
+    style = {"layers": [{"layout": {"text-field": "x", "text-font": [
+        "match", ["get", "f"], "Bold", ["literal", ["A Bold"]], ["literal", ["A Book"]]]}}]}
+    collector = DiagnosticCollector()
+    validate_glyphs(style, str(tmp_path), collector)
+    assert [item.component for item in collector.items] == ["A Bold"]
