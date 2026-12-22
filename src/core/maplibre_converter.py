@@ -3784,8 +3784,13 @@ class QgisMapLibreStyleExporter:
     def _variant_images(self, fields: List[str], combos: list, make_name) -> list:
         """``["match", key, value, name, ..., default]`` pieces for combos.
         Numbers are matched as the viewer writes them (``to-string``): a
-        tile carries 4.0 as the integer 4, never the text "4.0"."""
+        tile carries 4.0 as the integer 4, never the text "4.0". A NULL (a
+        missing attribute: "" as text) among other values is a value too:
+        QGIS keeps the static value of that property only. All NULL: the
+        default, the static symbol."""
         def text(value):
+            if value is None:
+                return ""
             if not isinstance(value, float) or not math.isfinite(value):
                 return str(value)
             if value.is_integer() and abs(value) < 1e16:
@@ -3806,7 +3811,7 @@ class QgisMapLibreStyleExporter:
             ["concat"] + sum(([["to-string", ex.get(f)], "|"] for f in fields), [])[:-1]
         cases, seen = [], set()
         for combo in combos:
-            if any(v is None for v in combo):
+            if all(v is None for v in combo):
                 continue
             value = "|".join(text(v) for v in combo)
             if value in seen:
@@ -6934,6 +6939,8 @@ class QgisMapLibreStyleExporter:
             values = dict(zip(names, combo))
             variant = QgsTextBackgroundSettings(background)
             for part, field in fields.items():
+                if values[field] is None:
+                    continue  # the background's own colour, as QGIS
                 color = QgsSymbolLayerUtils.decodeColor(_argb_hex(values[field]))
                 if part == "stroke":
                     variant.setStrokeColor(color)
