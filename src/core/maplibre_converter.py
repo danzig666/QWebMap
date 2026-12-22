@@ -1562,13 +1562,55 @@ class TextPropertyExtractor:
         return ex.clamp(ex.div(value, 100.0), 0, 1)
 
     @staticmethod
+    def buffer_drawn(text_format: QgsTextFormat, label_settings: QgsPalLayerSettings = None):
+        """Whether the label's buffer is drawn: True / False, or an
+        expression of a data-defined "Draw text buffer" (NULL: the format's)."""
+        enabled = bool(text_format.buffer().enabled())
+        if label_settings is None:
+            return enabled
+        prop = label_settings.dataDefinedProperties().property(QgsPalLayerSettings.Property.BufferDraw)
+        if not prop or not prop.isActive():
+            return enabled
+        return PropertyExtractor.get_value_or_expression(enabled, prop, "boolean")
+
+    @staticmethod
+    def color_over_halo(color, opacity, halo):
+        """``text-color`` of a text drawn at ``opacity`` over its opaque
+        buffer. QGIS's text opacity leaves the buffer as it is and shows it
+        through the letters; MapLibre's ``text-opacity`` fades the halo too,
+        and a halo is not drawn under the letters: they take the colour of
+        the text over the buffer."""
+        def parts(value):
+            match = re.fullmatch(r"\s*rgba?\(([^,]+),([^,]+),([^,)]+)(?:,([^)]+))?\)\s*", value) \
+                if isinstance(value, str) else None
+            return None if match is None else [float(v) if v else 1.0 for v in match.groups()]
+        text, under = parts(color), parts(halo)
+        if text and under and ex.is_number(opacity):
+            over = text[3] * opacity
+            below = under[3] * (1.0 - over)
+            alpha = over + below
+            mixed = [round((t * over + u * below) / alpha) if alpha > 0 else 0
+                     for t, u in zip(text[:3], under[:3])]
+            return f"rgba({mixed[0]}, {mixed[1]}, {mixed[2]}, {round(alpha, 4)})"
+        t, u = ["var", "q2vt_t"], ["var", "q2vt_u"]
+        over, below = ["var", "q2vt_over"], ["var", "q2vt_below"]
+        alpha = ["var", "q2vt_alpha"]
+        mixed = [["max", 0, ["min", 255, ["/", ["+", ["*", ["at", i, t], over], ["*", ["at", i, u], below]],
+                                          ["max", alpha, 0.0001]]]] for i in range(3)]
+        return ["let", "q2vt_t", ["to-rgba", ["to-color", color]], "q2vt_u", ["to-rgba", ["to-color", halo]],
+                ["let", "q2vt_over", ["*", ["at", 3, t], opacity],
+                 ["let", "q2vt_below", ["*", ["at", 3, u], ["-", 1, over]],
+                  ["let", "q2vt_alpha", ["min", 1, ["+", over, below]], ["rgba", *mixed, alpha]]]]]
+
+    @staticmethod
     def get_text_halo_color(
         text_format: QgsTextFormat,
         label_settings: QgsPalLayerSettings = None,
     ) -> Union[str, List]:
         """Return ``text-halo-color`` from buffer settings (data-defined aware)."""
         buffer = text_format.buffer()
-        if not buffer.enabled():
+        drawn = TextPropertyExtractor.buffer_drawn(text_format, label_settings)
+        if drawn is False:
             return "rgba(255, 255, 255, 0)"
         color = QColor(buffer.color())
         color.setAlphaF(color.alphaF() * buffer.opacity())
@@ -1582,6 +1624,22 @@ class TextPropertyExtractor:
         raw_color = PropertyExtractor.convert_qcolor_to_maplibre(QColor(buffer.color()))
         value = PropertyExtractor.get_value_or_expression(raw_color, color_prop, "color")
         opacity = float(buffer.opacity())
+        opacity_prop = label_settings.dataDefinedProperties().property(
+            QgsPalLayerSettings.Property.BufferOpacity)
+        if opacity_prop and opacity_prop.isActive():  # 0-100, instead of the buffer's own
+            opacity = ex.clamp(ex.div(PropertyExtractor.get_value_or_expression(
+                opacity * 100.0, opacity_prop, "number"), 100.0), 0, 1)
+        if drawn is not True:  # "Draw buffer" per feature: transparent where it is off
+            opacity = ["case", drawn, opacity, 0]
+        if not ex.is_number(opacity):
+            rgba = ["var", "q2vt_halo"]
+            return ["let", "q2vt_halo", ["to-rgba", ["to-color", value]],
+                    ["rgba", ["at", 0, rgba], ["at", 1, rgba], ["at", 2, rgba],
+                     ["*", ["at", 3, rgba], opacity]]]
+        if opacity != float(buffer.opacity()):  # the same for every feature
+            color = QColor(buffer.color())
+            color.setAlphaF(color.alphaF() * opacity)
+            base_color = PropertyExtractor.convert_qcolor_to_maplibre(color)
         if value == raw_color or color_prop is None or not color_prop.isActive():
             return base_color
         if opacity >= 1.0:
@@ -1612,13 +1670,18 @@ class TextPropertyExtractor:
         10 px buffer adds 5 px); a MapLibre halo reaches its full width.
         """
         buffer = text_format.buffer()
-        if not buffer.enabled():
+        if TextPropertyExtractor.buffer_drawn(text_format, label_settings) is False:
             return 0
         if _enum_int(buffer.sizeUnit()) == _enum_int(Qgis.RenderUnit.Percentage) \
                 and label_settings is not None:
             # A percentage of the text size (a 10 % buffer was drawn 10 px wide).
             text_size = TextPropertyExtractor.get_text_size(text_format, label_settings, viewer)
-            return ex.mul(text_size, buffer.size() / 200.0)
+            percent = PropertyExtractor.get_value_or_expression(
+                float(buffer.size()), label_settings.dataDefinedProperties().property(
+                    QgsPalLayerSettings.Property.BufferSize), "number")
+            if ex.is_number(percent):
+                return ex.mul(text_size, percent / 200.0)
+            return ex.mul(text_size, ex.div(percent, 200.0))
         size_prop = None
         if label_settings is not None:
             size_prop = label_settings.dataDefinedProperties().property(
@@ -6254,6 +6317,7 @@ class QgisMapLibreStyleExporter:
             label_settings.setFormat(label_format)
             layer_def["paint"]["text-halo-width"] = 0
             layer_def.setdefault("metadata", {})["q2vt:wide-buffer"] = True
+        text_opacity = self._fade_text_only(layer_def)
 
         if background.enabled():
             self._apply_icon_from_background(layer_def, background, style_name, label_settings)
@@ -6346,7 +6410,27 @@ class QgisMapLibreStyleExporter:
                 # which decides whether it fits in its polygon.
                 layer_def["metadata"]["q2vt:font"] = font
         defs = self._line_label_zoom_split(layer_def)
-        self.style["layers"].extend(self._label_shadows(defs, text_format) + defs)
+        self.style["layers"].extend(self._label_shadows(defs, text_format, text_opacity) + defs)
+
+    @staticmethod
+    def _fade_text_only(layer_def: dict):
+        """QGIS's text opacity fades the letters, not their buffer: with a
+        halo, it goes into the text's colour (color_over_halo; each section's
+        of an HTML label) instead of ``text-opacity``. Returns the opacity
+        moved (1: none was)."""
+        paint = layer_def["paint"]
+        opacity, halo = paint.get("text-opacity", 1), paint.get("text-halo-color")
+        if (ex.is_number(opacity) and opacity >= 1) or paint.get("text-halo-width", 0) == 0 or halo is None:
+            return 1
+        paint["text-color"] = TextPropertyExtractor.color_over_halo(paint["text-color"], opacity, halo)
+        field = layer_def["layout"].get("text-field")
+        if isinstance(field, list) and field and field[0] == "format":
+            for options in field[1:]:
+                if isinstance(options, dict) and "text-color" in options:
+                    options["text-color"] = TextPropertyExtractor.color_over_halo(
+                        options["text-color"], opacity, halo)
+        paint["text-opacity"] = 1
+        return opacity
 
     def _report_label_modes(self, modes: dict) -> None:
         """QGIS 4 label placement modes the web map draws only approximately
@@ -6390,14 +6474,15 @@ class QgisMapLibreStyleExporter:
     SHADOW_SUFFIX = "_q2vt_shadow"
     SHADOW_SOFT_PX = 1.0
 
-    def _label_shadows(self, defs, text_format) -> list:
+    def _label_shadows(self, defs, text_format, text_opacity=1) -> list:
         """QGIS label shadows as a copy of each label style layer drawn under
         it: the text (or its buffer) in the shadow colour, moved by the
         shadow's offset, softened by its blur. Only for labels the viewer
         places itself (q2vt:visible-polygons: polygon and line labels), so
         the copy lands exactly under its label; MapLibre places point labels
         each layer on its own, and a copy could stay where its label was
-        hidden."""
+        hidden. ``text_opacity``: the text's own, where its colour holds it
+        (_fade_text_only)."""
         shadow = text_format.shadow()
         if not shadow.enabled():
             return []
@@ -6469,6 +6554,8 @@ class QgisMapLibreStyleExporter:
                 paint["text-halo-width"] = ex.add(width, soft) if soft else width
             else:
                 paint["text-halo-width"] = soft
+                if text_opacity != 1:
+                    paint["text-opacity"] = text_opacity
             paint["text-halo-color"] = css
             paint["text-halo-blur"] = soft
             copy["paint"] = paint
