@@ -5241,6 +5241,8 @@ class RulesExporter:
         )
         if settings.useSubstitutions:
             filter_exp = self._substituted(filter_exp, settings.substitutions)
+        if settings.format().allowHtmlFormatting():
+            filter_exp = html_labels.source_newlines_dropped(filter_exp)
         modes = getattr(flat_rule, "label_modes", {})
         split = modes.get("multipart") == MULTIPART_SPLIT
         wrap = settings.wrapChar

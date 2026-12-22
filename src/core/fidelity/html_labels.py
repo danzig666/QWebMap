@@ -254,6 +254,19 @@ def _parse(text: str, base_points: Optional[float]) -> Tuple[Tuple[Run, ...], in
     return tuple(runs), flags
 
 
+def source_newlines_dropped(expression: str) -> str:
+    """QGIS expression of an HTML label's text with its raw line breaks as
+    HTML has them: a space, nothing next to a line break of the markup. (A
+    ``\\n`` the parser reads is a real break: the label's wrap character.)"""
+    block = r"<br[^>]*>|</?p\b[^>]*>|</?div\b[^>]*>"
+    for pattern, by in ((rf"(^|{block})\s*[\r\n]\s*", r"\1"),
+                        (rf"\s*[\r\n]\s*($|{block})", r"\1"),
+                        (r"\s*[\r\n]\s*", " ")):
+        pattern, by = (text.replace("\\", "\\\\") for text in (pattern, by))
+        expression = f"regexp_replace({expression}, '{pattern}', '{by}')"
+    return expression
+
+
 def html_runs(text, base_points: Optional[float] = None) -> List[Run]:
     """The runs of an HTML label (``base_points``: the label's size in
     points, for absolute ``font-size`` values)."""

@@ -137,6 +137,22 @@ def validate_style(style: dict, collector: DiagnosticCollector,
                                   f"'{source_layer}'", component=layer_id)
 
 
+def _font_stacks(value) -> list:
+    """Font stack names of a ``text-font``: a plain list, or the literals of
+    an expression (a data-defined font: a ``match`` of them)."""
+    if all(isinstance(item, str) for item in value):
+        return value
+    found = []
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if item and item[0] == "literal":
+            found.extend(item[1])
+        else:
+            pending.extend(part for part in item if isinstance(part, list))
+    return found
+
+
 def validate_glyphs(style: dict, glyphs_dir: str, collector: DiagnosticCollector) -> None:
     """Every ``text-font`` used by a text layer must have a glyph directory."""
     import os  # pylint: disable=import-outside-toplevel
@@ -145,7 +161,7 @@ def validate_glyphs(style: dict, glyphs_dir: str, collector: DiagnosticCollector
     for layer in style.get("layers", []):
         layout = layer.get("layout") or {}
         if "text-field" in layout and isinstance(layout.get("text-font"), list):
-            stacks.update(f for f in layout["text-font"] if isinstance(f, str))
+            stacks.update(_font_stacks(layout["text-font"]))
     for stack in sorted(stacks):
         if not os.path.isdir(os.path.join(glyphs_dir, stack)):
             collector.add("Q2VT_GLYPHS_MISSING",

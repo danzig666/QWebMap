@@ -486,6 +486,35 @@ def test_dashes_in_the_line_width_unit_stay_one_array(mc, unit):
     assert mc.LinePropertyExtractor.get_line_dasharray(line, width, 0, 24) == [3.0, 2.0]
 
 
+def test_custom_dashes_keep_their_length_at_a_data_defined_width(mc, monkeypatch):
+    """MapLibre's dashes are multiples of the width: a line twice as wide as
+    the symbol had dashes twice as long as in QGIS. One array per width."""
+    line = _dashed_line(1.0, Qgis.RenderUnit.Millimeters, [4.0, 2.0], Qgis.RenderUnit.Millimeters)
+    line.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyStrokeWidth,
+                                QgsProperty.fromField("q2vt_property_width_0_00"))
+    exporter = mc.QgisMapLibreStyleExporter.__new__(mc.QgisMapLibreStyleExporter)
+    exporter.context = mc.PropertyExtractor.context
+    widths = [(1.0,), (2.0,), (0.5,), (None,)]
+    monkeypatch.setattr(exporter, "_distinct_values", lambda _source, _fields: widths, raising=False)
+
+    def dashes():
+        return exporter._dashes_per_width(line, [4.0, 2.0], "source", 0, 24)  # pylint: disable=protected-access
+    out = dashes()
+    assert out[:2] == ["match", ["to-string", ["get", "q2vt_property_width_0_00"]]]
+    cases = dict(zip(out[2:-1:2], (case[1] for case in out[3:-1:2])))
+    assert {key: pytest.approx(value, abs=0.01) for key, value in cases.items()} == {
+        "1": [4.0, 2.0], "2": [2.0, 1.0], "0.5": [8.0, 4.0]}
+    assert out[-1] == ["literal", [4.0, 2.0]]
+    assert not exporter.context.diagnostics.items
+    # The OpenLayers viewer reads no attribute here: as before, and said so.
+    exporter.viewer = 1
+    assert dashes() == [4.0, 2.0]
+    assert exporter.context.diagnostics.by_code("Q2VT_PATTERN_APPROXIMATE")
+    # Over the variant budget: the same.
+    exporter.viewer, widths = 0, None
+    assert dashes() == [4.0, 2.0]
+
+
 def test_scale_limited_map_unit_dashes_keep_their_ratio_zoomed_out(mc):
     """A 2 m line with 20/7 m dashes, both limited to 1:4000 (QgsMapUnitScale
     minScale): zoomed out beyond it QGIS draws both at their 1:4000 size. The
