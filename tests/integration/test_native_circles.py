@@ -348,3 +348,35 @@ def test_distinct_values_by_sql_and_cached(exporter, tmp_path, monkeypatch):
     assert len(exporter._distinct_values("pts", ["c", "missing"])) == 3  # pylint: disable=protected-access
     assert exporter._distinct_values("pts", ["many"]) is None  # pylint: disable=protected-access
     assert not opened
+
+
+def test_a_missing_value_beside_others_has_its_own_variant(exporter):
+    """Two data-defined colours, one NULL: QGIS draws the other one; the
+    feature got the static image. All NULL is the static image."""
+    _key, cases = exporter._variant_images(
+        ["a", "b"], [("red", None), (None, "blue"), (None, None), ("red", "blue")], str)
+    assert cases[::2] == ["red|", "|blue", "red|blue"]
+
+
+def _square(size=4.0, stroke=0.4, offset=0.0):
+    layer = QgsSimpleMarkerSymbolLayer(Qgis.MarkerShape.Square, size)
+    layer.setStrokeWidth(stroke)
+    layer.setOffset(QPointF(offset, 0))
+    layer.setDataDefinedProperty(QgsSymbolLayer.Property.PropertySize,
+                                 QgsProperty.fromField("q2vt_property_size_0_00"))
+    return QgsMarkerSymbol([layer])
+
+
+def test_a_data_defined_size_keeps_the_outline_and_offset(exporter, monkeypatch):
+    """One image scaled by the size widened its outline with it (QGIS keeps
+    the pen, and the offset): each size is its own sprite."""
+    monkeypatch.setattr(exporter, "_distinct_values", lambda _source, _fields: [(4.0,), (12.0,)])
+    for symbol in (_square(), _square(offset=2.0)):
+        layout = _convert(exporter, symbol)[-1]["layout"]
+        assert layout["icon-image"][0] == "match" and layout["icon-image"][2::2][:2] == ["4", "12"]
+        assert ex.is_number(layout["icon-size"])
+    plain = _square()
+    plain.symbolLayer(0).setStrokeStyle(Qt.PenStyle.NoPen)
+    layout = _convert(exporter, plain)[-1]["layout"]
+    assert isinstance(layout["icon-image"], str)  # nothing to keep: one image, scaled
+    assert ex.referenced_fields(layout["icon-size"]) == {"q2vt_property_size_0_00"}

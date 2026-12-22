@@ -4678,24 +4678,34 @@ class QgisMapLibreStyleExporter:
 
     _SPRITE_INDEPENDENT = frozenset({"size", "angle", "opacity", "layerenabled"})
 
+    @staticmethod
+    def _keeps_pen_at_any_size(layer) -> bool:
+        """Whether a data-defined size of this marker layer leaves parts of
+        it as they are: the pen of a simple marker's outline (or line), the
+        offset of any marker."""
+        try:
+            offset = layer.offset()
+            if offset.x() or offset.y():
+                return True
+            return layer.layerType() == "SimpleMarker" and _enum_int(layer.strokeStyle(), 1) != 0 \
+                and layer.strokeColor().alpha() > 0
+        except (AttributeError, RuntimeError):
+            return False
+
     def _stroke_sized(self, symbol, symbol_layer, source_layer):
         """``(symbol, symbol layer, sprite-independent properties)`` that
-        size the icon. A line marker (a hash) with a data-defined size: QGIS
-        draws each length with the same pen width, which scaling one image
-        by the length would widen (an 8 mm hash of a 3 mm image drawn 2.7
-        times as wide), so each distinct length is its own sprite, scaled
-        with the map only. Over the variant budget the image is scaled
-        (reported)."""
+        size the icon. A marker with an outline (a line marker: a hash) or
+        an offset and a data-defined size: QGIS draws each size with the
+        same pen width and offset, which scaling one image by the size would
+        widen (an 8 mm hash of a 3 mm image drawn 2.7 times as wide), so
+        each distinct size is its own sprite, scaled with the map only. Over
+        the variant budget the image is scaled (reported)."""
         if symbol.symbolLayerCount() != 1:
             return symbol, symbol_layer, self._SPRITE_INDEPENDENT
         layer = symbol.symbolLayer(0)
         size_key = QgsSymbolLayer.Property.PropertySize
-        try:
-            line = layer.layerType() == "SimpleMarker" and layer.shape() == Qgis.MarkerShape.Line
-        except (AttributeError, RuntimeError):
-            line = False
         prop = layer.dataDefinedProperties().property(size_key)
-        if not line or prop is None or not prop.isActive() or ex.is_number(
+        if prop is None or not prop.isActive() or not self._keeps_pen_at_any_size(layer) or ex.is_number(
                 PropertyExtractor.get_value_or_expression(layer.size(), prop, "number")):
             return symbol, symbol_layer, self._SPRITE_INDEPENDENT
         independent = self._SPRITE_INDEPENDENT - {"size"}
@@ -4706,8 +4716,9 @@ class QgisMapLibreStyleExporter:
         if why:
             self.context.report(
                 "Q2VT_MARKER_PLACEMENT_APPROX",
-                f"Data-defined size of a line marker (or hash length): {why}, so the browser "
-                "scales the marker's image and its stroke width changes with the size.")
+                f"Data-defined size of a line marker (hash length) or of one with an outline or offset: {why}, "
+                "so the browser scales the marker's image and its stroke width and offset change "
+                "with the size.")
             return symbol, symbol_layer, self._SPRITE_INDEPENDENT
         static = symbol.clone()
         static.symbolLayer(0).setDataDefinedProperty(size_key, QgsProperty())
