@@ -56,6 +56,10 @@ from ..utils.config import (_SPRITE_QUALITY, _MAPLIBRE_LABELS_FACTOR, _FIELD_PRE
                             _MAPLIBRE_BASELINE_BELOW_MIDDLE_EM, _PORT)
 
 
+# MapLibre's own text-line-height (ems): QGIS's single line spacing.
+MAPLIBRE_LINE_HEIGHT = 1.2
+
+
 def _enum_int(value, default=None):
     """Integer value of a Qt/QGIS enum (Qt5 ints and Qt6/Python enums alike)."""
     if value is None:
@@ -2040,9 +2044,78 @@ class TextPropertyExtractor:
         return 2
 
     @staticmethod
-    def get_text_line_height() -> float:
-        """Return ``text-line-height`` (MapLibre default: 1.2)."""
-        return 1.2
+    def get_text_line_height(text_format: QgsTextFormat = None) -> float:
+        """Return ``text-line-height`` in ems (MapLibre default: 1.2).
+
+        QGIS's line height is a share of the font's own line spacing
+        (``Percentage``: 1 = 100 %, which the default stands for) or a
+        length; one in map units on screen-size text, or the other way
+        round, has no fixed share of the text and keeps the default."""
+        if text_format is None:
+            return MAPLIBRE_LINE_HEIGHT
+        height = float(text_format.lineHeight() or 0)
+        unit = text_format.lineHeightUnit()
+        if _enum_int(unit) == _enum_int(Qgis.RenderUnit.Percentage):
+            if height <= 0 or abs(height - 1.0) < 1e-6:
+                return MAPLIBRE_LINE_HEIGHT
+            return round(height * MAPLIBRE_LINE_HEIGHT, 4)
+        size = float(text_format.size() or 0)
+        if height <= 0 or size <= 0:
+            return MAPLIBRE_LINE_HEIGHT
+        if normalize_unit(unit) == normalize_unit(text_format.sizeUnit()):
+            return round(height / size, 4)
+        if _is_map_unit(unit) or _is_map_unit(text_format.sizeUnit()):
+            PropertyExtractor.context.report(
+                "Q2VT_LABEL_APPROXIMATE",
+                "Label line height and text size, one in map units and one not: drawn at the "
+                "default line height.")
+            return MAPLIBRE_LINE_HEIGHT
+        return round(PropertyExtractor.static_pixels(height, unit)
+                     / PropertyExtractor.static_pixels(size, text_format.sizeUnit()), 4)
+
+    @staticmethod
+    def keep_first_line(layout: dict) -> None:
+        """Move a label anchored at its top or bottom by the half of its line
+        height over the default: MapLibre puts half of the extra height
+        beyond the outer lines (a line's box is as high as the line height),
+        QGIS only between the lines."""
+        extra = (layout.get("text-line-height", MAPLIBRE_LINE_HEIGHT) - MAPLIBRE_LINE_HEIGHT) / 2.0
+        if not extra:
+            return
+        anchors = layout.get("text-variable-anchor")
+        if anchors:
+            from .fidelity import callouts as co  # pylint: disable=import-outside-toplevel
+
+            # The same offsets by name (MapLibre reads these instead; the
+            # viewer, which places by its own measure, the plain ones).
+            def around(radius):
+                out = []
+                for side in anchors:
+                    x, y = co.radial_offset(side, float(radius))
+                    shift = extra if side.startswith("bottom") else -extra if side.startswith("top") else 0.0
+                    out += [side, [round(x, 4), round(y + shift, 4)]]
+                return out
+            radius = layout.get("text-radial-offset", 0)
+            if ex.is_number(radius):
+                layout["text-variable-anchor-offset"] = around(radius)
+            elif radius[:2] == ["step", ["zoom"]] and all(ex.is_number(v) for v in radius[2:]):
+                layout["text-variable-anchor-offset"] = radius[:2] + [
+                    ["literal", around(v)] if index % 2 == 0 else v for index, v in enumerate(radius[2:])]
+            return
+        anchor = layout.get("text-anchor")
+        if not isinstance(anchor, str):
+            return
+        if not anchor.startswith(("top", "bottom")):
+            return
+        shift = extra if anchor.startswith("bottom") else -extra
+
+        def moved(value):
+            if isinstance(value, list) and len(value) == 2 and all(ex.is_number(v) for v in value):
+                return [value[0], round(value[1] + shift, 4)]
+            if isinstance(value, list):
+                return [moved(item) for item in value]
+            return value
+        layout["text-offset"] = moved(layout.get("text-offset", [0, 0]))
 
     @staticmethod
     def get_text_letter_spacing(text_format: QgsTextFormat = None) -> float:
@@ -6165,7 +6238,7 @@ class QgisMapLibreStyleExporter:
             "text-ignore-placement": TextPropertyExtractor.get_text_ignore_placement(),
             "text-optional": TextPropertyExtractor.get_text_optional(),
             "text-padding": TextPropertyExtractor.get_text_padding(),
-            "text-line-height": TextPropertyExtractor.get_text_line_height(),
+            "text-line-height": TextPropertyExtractor.get_text_line_height(text_format),
             "text-letter-spacing": TextPropertyExtractor.get_text_letter_spacing(text_format),
             "text-transform": TextPropertyExtractor.get_text_transform(label_settings),
             # QGIS wraps at a number of characters, MapLibre at a width in ems.
@@ -6337,6 +6410,7 @@ class QgisMapLibreStyleExporter:
         else:
             self._apply_default_icon_props(layer_def)
         self._apply_point_callout(layer_def, label_settings, style_name, em_size, pinned, framed)
+        TextPropertyExtractor.keep_first_line(layer_def["layout"])
 
         if not pinned and TextPropertyExtractor.overlap_if_required(label_settings):
             # Avoids other labels; the viewer still draws it where it cannot
