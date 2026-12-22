@@ -469,7 +469,11 @@ class SimplePage(QWidget):
             self.area.setCurrentIndex(max(0, self.area.findData(mode)))
             self.area.blockSignals(False)
             self._fill_area_layers()
-            self.zoom.setValue(nearest_index(scale_of_zoom(self._factor(), dialog.e_max_zoom.value())))
+            factor, zoom = self._factor(), dialog.e_max_zoom.value()
+            if zoom_for_scale(factor, SCALES[self.zoom.value()]) != zoom:  # (a scale of this zoom stays)
+                same = [i for i, scale in enumerate(SCALES) if zoom_for_scale(factor, scale) == zoom]
+                near = nearest_index(scale_of_zoom(factor, zoom))
+                self.zoom.setValue(near if near in same or not same else same[0])
             auto, _found = dialog.project.readBoolEntry(AUTO_SCOPE, AUTO_KEY, bool(getattr(dialog, "new_settings", False)))
             auto = auto and self._auto_zooms == self._zooms()
             self.auto.setChecked(auto)

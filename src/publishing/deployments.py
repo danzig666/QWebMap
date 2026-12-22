@@ -141,8 +141,16 @@ def upload_release(provider, release_dir: str, release_id: str, journal_path: st
     small = [f for f in files if f["size"] <= SMALL_FILE]
     large = [f for f in files if f["size"] > SMALL_FILE]
     with ThreadPoolExecutor(max_workers=max(1, concurrency), thread_name_prefix="q2vt-upload") as pool:
-        for future in [pool.submit(one, item) for item in small]:
-            future.result()
+        futures = [pool.submit(one, item) for item in small]
+        try:
+            for future in futures:
+                future.result()
+        except BaseException:
+            # The rest would each go through its retries before the error
+            # shows (half an hour without a connection): not started.
+            for future in futures:
+                future.cancel()
+            raise
     for item in large:
         one(item)
     if copied[0]:

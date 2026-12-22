@@ -29,6 +29,51 @@ def _to_color_hex_expr(inner_expr: str) -> str:
     )
 
 
+def _rgba(color) -> str:
+    return f"{color.red()},{color.green()},{color.blue()},{color.alpha()}"
+
+
+def _ramp_expression(ramp) -> Optional[str]:
+    """A colour ramp as a ``create_ramp`` expression: a gradient's own stops,
+    any other ramp (or one interpolated in another colour space) sampled."""
+    from qgis.core import QgsGradientColorRamp  # pylint: disable=import-outside-toplevel
+
+    def stops(values):
+        return ", ".join(f"{value!r}, '{_rgba(color)}'" for value, color in values)
+    if type(ramp) is QgsGradientColorRamp and not ramp.isDiscrete():  # pylint: disable=unidiomatic-typecheck
+        spec = getattr(ramp, "colorSpec", None)
+        inner = list(ramp.stops())
+        if (spec is None or enum_int(spec()) == 1) and \
+                all(not hasattr(s, "colorSpec") or enum_int(s.colorSpec()) == 1 for s in inner):  # QColor::Rgb
+            return "create_ramp(map(" + stops(
+                [(0.0, ramp.color1())] + [(float(s.offset), s.color) for s in inner] +
+                [(1.0, ramp.color2())]) + "))"
+    samples = [(i / 255.0, ramp.color(i / 255.0)) for i in range(256)]
+    if not all(color.isValid() for _, color in samples):
+        return None
+    return f"create_ramp(map({stops(samples)}))"
+
+
+def property_expression(prop) -> str:
+    """``prop.asExpression()``, a colour assistant's with the ramp itself:
+    QGIS writes it by the ramp's name, 'custom ramp' for one without a name
+    (edited, or made in the assistant), which no style has, and every
+    feature kept the static colour."""
+    from qgis.core import QgsColorRampTransformer  # pylint: disable=import-outside-toplevel
+    transformer = prop.transformer()
+    if not isinstance(transformer, QgsColorRampTransformer) or transformer.colorRamp() is None:
+        return prop.asExpression()
+    ramp = _ramp_expression(transformer.colorRamp())
+    if ramp is None:
+        return prop.asExpression()
+    plain = QgsProperty(prop)
+    plain.setTransformer(None)
+    color = (f"ramp_color({ramp}, scale_linear({enclosed(plain.asExpression())}, "
+             f"{transformer.minValue()!r}, {transformer.maxValue()!r}, 0, 1))")
+    null = transformer.nullColor()
+    return f"coalesce({color}, '{_rgba(null)}')" if null.isValid() else color
+
+
 _RANDOM_FUNCTIONS = frozenset({"rand", "randf"})
 # Symbol layers whose sub-symbol markers become one repeated texture.
 _TEXTURE_PATTERNS = ("QgsPointPatternFillSymbolLayer", "QgsRandomMarkerFillSymbolLayer")
@@ -329,7 +374,7 @@ class DataDefinedPropertiesFetcher:
         Build the calculated-field expression for string/numeric DDPs.
         Returns None if the expression evaluates to a static value (no field needed).
         """
-        original = prop.asExpression()
+        original = property_expression(prop)
         raw = with_map_scale(original, self._min_scale)
         is_color = prop_def and "color" in prop_def.name().lower() and field_type == 10
 
@@ -356,6 +401,10 @@ class DataDefinedPropertiesFetcher:
         if not is_color and "array" in original:
             expression = f"try(array_to_string({enclosed(expression)}), {enclosed(expression)})"
 
+        # The field holds the assistant's result: with its transformer kept,
+        # the value was scaled twice, and a sprite (drawn without the field)
+        # got the assistant's size for NULL, 0: an invisible marker.
+        prop.setTransformer(None)
         prop.setExpressionString(field_ref)
         return expression
 

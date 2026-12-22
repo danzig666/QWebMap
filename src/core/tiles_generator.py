@@ -1092,6 +1092,11 @@ class GDALTilesGenerator:
                 continue  # labels, points, lines: as they are
             low, high = self._layer_zoom_range(layer)
             last = min(high, below - 1)
+            top = self._get_global_max_zoom()
+            if below > top and high >= top:
+                # The web map enlarges the last tiles past ``below``: they keep
+                # every feature (popups, outlines), only the ones before are merged.
+                last = min(last, top - 1)
             if last >= low:
                 out[name] = (low, last, target == 1)
         return out
@@ -1921,6 +1926,19 @@ def join_lines(path: str, table: Optional[str], outputs: Dict[int, Tuple[str, fl
     return written
 
 
+def _padded_bounds(bounds: List[float]) -> List[float]:
+    """MBTiles ``bounds`` (west, south, east, north) with a width and height:
+    a single point or one straight east-west line has none, and QGIS 4.4
+    (Debian) raised opening such an MBTiles and the export stopped. About a
+    metre around it."""
+    west, south, east, north = bounds
+    if east - west < 1e-5:
+        west, east = west - 5e-6, east + 5e-6
+    if north - south < 1e-5:
+        south, north = south - 5e-6, north + 5e-6
+    return [west, south, east, north]
+
+
 def merge_mbtiles(parts: List[str], output: str, min_zoom: int, max_zoom: int,
                   workers: int = 1) -> None:
     """One MBTiles of several MVT MBTiles with distinct layers: a tile's
@@ -1937,10 +1955,17 @@ def merge_mbtiles(parts: List[str], output: str, min_zoom: int, max_zoom: int,
         out.execute("CREATE TABLE metadata (name text, value text)")
         out.execute("CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, "
                     "tile_data blob, UNIQUE (zoom_level, tile_column, tile_row))")
-        if len(parts) == 1:  # nothing to merge: copy as is
+        if len(parts) == 1:  # nothing to merge: copy as is (but for the bounds)
             out.execute("ATTACH DATABASE ? AS part", (parts[0],))
             out.execute("INSERT INTO tiles SELECT zoom_level, tile_column, tile_row, tile_data FROM part.tiles")
             out.execute("INSERT INTO metadata SELECT name, value FROM part.metadata")
+            for (value,) in out.execute("SELECT value FROM metadata WHERE name = 'bounds'").fetchall():
+                try:
+                    padded = _padded_bounds([float(v) for v in value.split(",")])
+                except (AttributeError, ValueError):
+                    continue
+                out.execute("UPDATE metadata SET value = ? WHERE name = 'bounds'",
+                            (",".join(f"{v:.7f}" for v in padded),))
             out.commit()
             out.execute("DETACH DATABASE part")
             return
@@ -1972,14 +1997,7 @@ def merge_mbtiles(parts: List[str], output: str, min_zoom: int, max_zoom: int,
                 out.executemany("INSERT INTO tiles VALUES (?, ?, ?, ?)",
                                 ((z, x, y, blob) for ((z, x, y), _), blob in zip(batch, data)))
         vector_layers, stats = _unique_layers(vector_layers, "id"), _unique_layers(stats, "layer")
-        bounds = bounds or [-180.0, -85.0511, 180.0, 85.0511]
-        # A single point or one straight east-west line has no width or
-        # height: QGIS 4.4 (Debian) raised opening such an MBTiles and the
-        # export stopped. About a metre around it.
-        if bounds[2] - bounds[0] < 1e-5:
-            bounds = [bounds[0] - 5e-6, bounds[1], bounds[2] + 5e-6, bounds[3]]
-        if bounds[3] - bounds[1] < 1e-5:
-            bounds = [bounds[0], bounds[1] - 5e-6, bounds[2], bounds[3] + 5e-6]
+        bounds = _padded_bounds(bounds or [-180.0, -85.0511, 180.0, 85.0511])
         center = [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2, min_zoom]
         metadata = {
             "name": "tiles", "description": "", "version": "2", "minzoom": str(min_zoom),

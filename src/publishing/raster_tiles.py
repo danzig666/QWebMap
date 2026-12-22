@@ -227,7 +227,9 @@ def plan_layer(project, layer, config: LayerConfig, profile: PublicationProfile,
     if out_scale and _zoom_of_scale(out_scale) is not None:
         low = min(high, max(low, int(math.floor(_zoom_of_scale(out_scale)))))
     if in_scale and _zoom_of_scale(in_scale) is not None:
-        high = max(low, min(high, int(math.ceil(_zoom_of_scale(in_scale)))))
+        # (+ 1: the limit is a map zoom, and the web map shows the 256 px
+        # tiles of the next zoom there.)
+        high = max(low, min(high, int(math.ceil(_zoom_of_scale(in_scale))) + 1))
     if online:
         warnings.append(f'"{layer.name()}" is an online map service: check that its licence allows '
                         "republishing its images.")
@@ -254,8 +256,15 @@ def plan_vector_image(project, layer, profile: PublicationProfile, extent_3857: 
     ``hidpi``: rendered at twice the pixels (and DPI), as vector_image_hidpi."""
     config = LayerConfig(layer.id(), raster_match_native=False, raster_min_zoom=int(profile.view.min_zoom),
                          raster_max_zoom=int(below) - 1, raster_hidpi=bool(hidpi))
+    own = profile.layer(layer.id())
+    if own is not None:  # not where the web map hides the layer ("hidden, then a picture")
+        config.min_scale, config.max_scale = own.min_scale, own.max_scale
     if config.raster_max_zoom < config.raster_min_zoom:
         return None
+    from .qgis_model import _zoom_of_scale, layer_scale_range  # pylint: disable=import-outside-toplevel
+    hidden = _zoom_of_scale(layer_scale_range(layer, config)[0] or 0)
+    if hidden is not None and hidden >= below:
+        return None  # it appears only where its features are drawn
     plan = plan_layer(project, layer, config, profile, extent_3857)
     if plan.max_zoom >= below or plan.min_zoom > plan.max_zoom:
         plan.max_zoom = min(plan.max_zoom, int(below) - 1)
@@ -447,6 +456,12 @@ def warped_copy(layer, plan: RasterPlan, tile_px: int, path: str) -> Optional[Qg
         # their size in the layer's CRS: a Web Mercator copy (pixels about
         # 1/cos(latitude) longer) would shade flatter, contour differently.
         return None
+    provider = layer.dataProvider()
+    if any(provider.userNoDataValues(b) or (provider.sourceHasNoDataValue(b) and not provider.useSourceNoDataValue(b))
+           for b in range(1, layer.bandCount() + 1)):
+        # Transparency set in QGIS is not in the file: a copy would show the
+        # hidden values (a black border), smeared by the resampling.
+        return None
     source = layer.source().split("|")[0]
     if not os.path.isfile(source) or not _curved_to_mercator(layer):
         return None
@@ -455,7 +470,9 @@ def warped_copy(layer, plan: RasterPlan, tile_px: int, path: str) -> Optional[Qg
         if dataset is None:
             return None
         bands = [dataset.GetRasterBand(i + 1) for i in range(dataset.RasterCount)]
-        mercator = gdal.AutoCreateWarpedVRT(dataset, None, _mercator_wkt())
+        # The layer's CRS, which may have been set in QGIS over the file's.
+        source_srs = layer.crs().toWkt() if layer.crs().isValid() else None
+        mercator = gdal.AutoCreateWarpedVRT(dataset, source_srs, _mercator_wkt())
         if mercator is None:
             return None
         gt = mercator.GetGeoTransform()
@@ -487,7 +504,7 @@ def warped_copy(layer, plan: RasterPlan, tile_px: int, path: str) -> Optional[Qg
                 fill = _unused_value(bands)
                 if fill is None:
                     return None
-        options = dict(dstSRS=WEB_MERCATOR, xRes=resolution, yRes=resolution, outputBounds=bounds,
+        options = dict(srcSRS=source_srs, dstSRS=WEB_MERCATOR, xRes=resolution, yRes=resolution, outputBounds=bounds,
                        targetAlignedPixels=True, resampleAlg=_warp_resampling(layer),
                        creationOptions=["TILED=YES", "COMPRESS=ZSTD", "ZSTD_LEVEL=1",
                                         "NUM_THREADS=ALL_CPUS", "BIGTIFF=IF_SAFER", "SPARSE_OK=YES"],
@@ -781,6 +798,9 @@ def _raster_files(layer) -> Optional[List[str]]:
     path = layer.source().split("|")[0]
     if not path or not os.path.isfile(path):
         return None
+    with open(path, "rb") as handle:  # .vrt, WMS / WMTS .xml: they describe other sources
+        if handle.read(64).lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<"):
+            return None
     files = [path]
     stem = os.path.splitext(path)[0]
     for side in _RASTER_SIDECARS:
@@ -815,6 +835,11 @@ def raster_cache_key(project, layer, config: LayerConfig, plan: RasterPlan, blen
         for path in files:
             stat = os.stat(path)
             sources.append([os.path.abspath(path), stat.st_size, stat.st_mtime_ns])
+        # Transparency's nodata settings: the provider's, not in the style XML.
+        provider = layer.dataProvider()
+        for band in range(1, layer.bandCount() + 1):
+            sources.append([bool(provider.useSourceNoDataValue(band)),
+                            [[r.min(), r.max(), str(r.bounds())] for r in provider.userNoDataValues(band)]])
     style = QgsMapLayerStyle()
     style.readFromLayer(layer)
     here = os.path.dirname(os.path.abspath(__file__))

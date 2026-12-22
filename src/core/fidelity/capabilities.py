@@ -83,6 +83,9 @@ _REGISTRY: Dict[str, Capability] = {c.qgis_type: c for c in [
                 "nearly touch, QGIS shades their union, the web map each line.",
                 "Other dashes are MapLibre dash arrays: they restart where tiles clip a line.",
                 "Aligned or corner-tweaked dash patterns use MapLibre dash arrays.",
+                "Custom dashes of a line with a data-defined width need one dash array per distinct "
+                "width (up to 64; the OpenLayers viewer: none): beyond that they grow with the width "
+                "(reported).",
                 "A trim with an offset or aligned dashes is drawn untrimmed."),
                ("tests/integration/test_converter.py", "tests/integration/test_materialize.py",
                 "tests/browser/test_browser_parity.py")),
@@ -91,7 +94,8 @@ _REGISTRY: Dict[str, Capability] = {c.qgis_type: c for c in [
                "layers with data-defined size, colours and stroke width; other shapes are "
                "rendered by QGIS to sprites.",
                ("Data-defined appearance other than size/angle/opacity needs one sprite "
-                "variant per distinct value (budget: Q2VT_SPRITE_VARIANTS_BUDGET).",),
+                "variant per distinct value (budget: Q2VT_SPRITE_VARIANTS_BUDGET); so does the size "
+                "of a marker with an outline or an offset, which QGIS does not scale.",),
                ("tests/integration/test_native_circles.py",
                 "tests/integration/test_sprites.py")),
     Capability("SvgMarker", "marker", Strategy.SPRITE,
@@ -181,11 +185,14 @@ _REGISTRY: Dict[str, Capability] = {c.qgis_type: c for c in [
                "features clipped to each polygon, anchored like QGIS; clipped during render, "
                "map-unit lines are the strips QGIS paints (cut at the edge, from 2 px wide), "
                "flat-capped lines below; clipped before render or not clipped, laid out "
-               "line by line from each part's bounds as QGIS draws them. "
+               "line by line from each part's bounds as QGIS draws them, "
+               "with each feature's data-defined angle and distance. "
                "Textures start where QGIS starts them: \"Align pattern to: "
                "Feature\" at the bottom-left of each feature's bounding box, \"Viewport\" "
                "at the view's corner (patched MapLibre), rounded to whole pixels.",
-               ("Only a solid simple-line sub-symbol is rendered exactly in textures.",),
+               ("Only a solid simple-line sub-symbol is rendered exactly in textures.",
+                "A data-defined angle or distance in screen units, or following the map scale, "
+                "is drawn with the static value (reported).",),
                ("tests/unit/test_patterns_and_assets.py",
                 "tests/integration/test_materialize.py")),
     Capability("PointPatternFill", "pattern", Strategy.SPRITE,
@@ -206,7 +213,8 @@ _REGISTRY: Dict[str, Capability] = {c.qgis_type: c for c in [
                 "along the edges differ from QGIS's, which change as the view moves.",
                 "\"Shape\" clipping: line, cross and closed simple markers are exported as "
                 "clipped geometry (cut at the edge like QGIS); other markers are drawn whole "
-                "when their centre is inside."),
+                "when their centre is inside.",
+                "Paint effects of markers exported as geometry are not drawn (reported)."),
                ("tests/integration/test_sprites.py", "tests/integration/test_materialize.py")),
     Capability("SVGFill", "pattern", Strategy.SPRITE,
                "Screen units: SVG repeat cell rendered by QGIS. Map units: grid of SVG "
@@ -342,6 +350,13 @@ def capabilities_markdown() -> str:
         "",
         "Any other active data-defined property produces a `Q2VT_DDP_NO_EMITTER` "
         "warning (and fails a strict export).",
+        "",
+        "Labels: data-defined size, font (family, style, bold, italic), case, colour, opacity, "
+        "rotation, position, alignment, wrap character, visibility, scale range and priority, the "
+        "buffer's switch, size, colour and opacity, and the background's fill and stroke colour are "
+        "read; every other active label property is reported the same way. A background drawn as a "
+        "marker symbol or an SVG is an image per text length class, scaled to each label (its "
+        "outline slightly with it).",
         "",
     ]
     return "\n".join(lines)

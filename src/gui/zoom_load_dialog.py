@@ -20,6 +20,7 @@ with one click (``chosen``, ``chosen_modes``).
 """
 
 import copy
+import html
 
 from qgis.PyQt.QtCore import QCoreApplication, QRectF, Qt
 from qgis.PyQt.QtGui import QColor, QGuiApplication, QPainter
@@ -67,6 +68,15 @@ def kind_text(kind: str, count: float) -> str:
     return f"{count_text(count)} {one if int(round(count)) == 1 else many}"
 
 
+def _insert_zoom(combo: QComboBox, zoom: int, text: str) -> None:
+    """An entry for ``zoom`` (item data) in its place among the others."""
+    index = next((i for i in range(combo.count()) if int(combo.itemData(i)) > zoom), combo.count())
+    blocked = combo.blockSignals(True)
+    combo.insertItem(index, text, zoom)
+    combo.setItemData(index, tr("Zoom level {}").format(zoom), Qt.ItemDataRole.ToolTipRole)
+    combo.blockSignals(blocked)
+
+
 class _ScalePick(QComboBox):
     """A zoom chosen as its map scale: "1:18 000". The lowest zoom is the
     ``first`` text ("Always", "With the layer"): no limit."""
@@ -87,7 +97,10 @@ class _ScalePick(QComboBox):
         return int(self.currentData())
 
     def set_zoom(self, zoom: int) -> None:
-        self.setCurrentIndex(max(0, self.findData(max(self.low, int(zoom)))))
+        zoom = max(self.low, int(zoom))
+        if self.findData(zoom) < 0:  # a limit beyond the map's last tile zoom: kept as it is
+            _insert_zoom(self, zoom, tr("from {}").format(scale_text(zoom_load.scale_for_zoom(self.factor, zoom))))
+        self.setCurrentIndex(self.findData(zoom))
 
     def scale(self) -> float:
         """The scale the layer is hidden beyond; 0 at the lowest zoom (no limit)."""
@@ -110,9 +123,15 @@ class _OutPick(QWidget):
     then until [1:9 000 ▾]", or "[Shown in full ▾]". Zoomed in past the last
     scale, every feature is drawn."""
 
-    def __init__(self, modes, low: int, high: int, factor: float, on_change, merge_note: str = ""):
+    def __init__(self, modes, low: int, high: int, factor: float, on_change, merge_note: str = "",
+                 own_scale: str = "", last_hidden=None):
+        """``low``: the first zoom the layer can be shown at; ``own_scale``:
+        the QGIS scale limit that sets it ("": the map's first zoom).
+        ``last_hidden``: the layer cannot be hidden further than this zoom
+        (its zoomed-in limit follows; None: no such limit)."""
         super().__init__()
-        self.low, self.high = int(low), max(int(low) + 1, int(high))
+        self.low, self.high, self.factor = int(low), max(int(low) + 1, int(high)), factor
+        self.last_hidden = self.high if last_hidden is None else int(last_hidden)
         self._on_change, self._setting = on_change, False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
@@ -133,19 +152,24 @@ class _OutPick(QWidget):
                     "blot zoomed out. The map is cleaner and the layers that do read stay legible")
         two = self.high - self.low >= 2  # (two steps need two scales)
         for key, name, tip in (
-                (("show", "full"), tr("Shown in full"),
+                (("show", "full"), tr("Shown in full from {} (QGIS limit)").format(own_scale) if own_scale
+                 else tr("Shown in full"),
                  tr("Nothing is simplified: every feature is loaded and drawn one by one at every scale "
-                    "(the heaviest)")),
+                    "(the heaviest)") + (". " + tr("The layer's own scale range in QGIS hides it zoomed out "
+                                                   "beyond {}; change that in the layer's properties").format(
+                                                       own_scale) if own_scale else "")),
                 (("hide", "full"), tr("Hidden"), hidden),
                 (("show", "merged"), tr("Merged together"), merged),
                 (("show", "image"), tr("As a picture"), image),
                 (("hide", "merged"), tr("Hidden, then merged together"), hidden + ". " + merged),
                 (("hide", "image"), tr("Hidden, then as a picture"), hidden + ". " + image)):
-            if key[1] not in modes or (key[0] == "hide" and key[1] != "full" and not two):
+            if key[1] not in modes or (key[0] == "hide" and (
+                    self.last_hidden <= self.low or (key[1] != "full" and not two))):
                 continue
             self.choice.addItem(name, "|".join(key))  # (a text: findData does not match tuples)
             self.choice.setItemData(self.choice.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
         self.until, self.then = QComboBox(), QComboBox()
+        self._start = self.low  # (as set last by set_value)
         self._scales = {}
         for combo in (self.until, self.then):
             for value in range(self.low + 1, self.high + 1):
@@ -189,11 +213,15 @@ class _OutPick(QWidget):
         if self._setting:
             return
         self._setting = True
-        if self._key()[0] == "hide" and self._key()[1] != "full":  # the second scale is closer in
-            first = min(int(self.until.currentData()), self.high - 1)
-            self.until.setCurrentIndex(self.until.findData(first))
+        hide, mode = self._key()
+        if hide == "hide" and int(self.until.currentData()) > max(self.last_hidden, self._start):
+            self.until.setCurrentIndex(self.until.findData(max(self.low + 1, self.last_hidden)))
+        if hide == "hide" and mode != "full":  # the second scale is closer in
+            last = int(self.then.itemData(self.then.count() - 1))
+            first = min(int(self.until.currentData()), last - 1)
+            self.until.setCurrentIndex(self.until.findData(self._offer(first)))
             if int(self.then.currentData()) <= first:
-                self.then.setCurrentIndex(self.then.findData(first + 1))
+                self.then.setCurrentIndex(self.then.findData(self._offer(first + 1)))
         self._sync()
         self._setting = False
         self._on_change()
@@ -205,15 +233,31 @@ class _OutPick(QWidget):
         hide = "hide" if int(start) > self.low else "show"
         self._setting = True
         index = self.choice.findData(f"{hide}|{kind}")
-        if index < 0:  # (a mode this layer cannot have: as close as it gets)
-            index = max(0, self.choice.findData(f"{hide}|full"))
+        if index < 0:  # what the layer has now, though not offered otherwise
+            names = {"full": tr("Hidden"), "merged": tr("Hidden, then merged together"),
+                     "image": tr("Hidden, then as a picture")} if hide == "hide" else \
+                {"merged": tr("Merged together"), "image": tr("As a picture")}
+            self.choice.addItem(names.get(kind, tr("Shown in full")), f"{hide}|{kind}")
+            index = self.choice.count() - 1
         self.choice.setCurrentIndex(index)
-        clamp = lambda zoom: max(self.low + 1, min(self.high, int(zoom)))  # noqa: E731
-        first = start if hide == "hide" else (below or hint or self.high)
-        self.until.setCurrentIndex(self.until.findData(clamp(first)))
-        self.then.setCurrentIndex(self.then.findData(clamp(below or clamp(first) + 1)))
+        self._start = int(start)
+        # (A limit beyond the map's last tile zoom is kept as it is.)
+        first = start if hide == "hide" else (below or min(self.high, hint or self.high))
+        first = self._offer(max(self.low + 1, int(first)))
+        self.until.setCurrentIndex(self.until.findData(first))
+        second = self._offer(below) if below else min(first + 1, int(self.then.itemData(self.then.count() - 1)))
+        self.then.setCurrentIndex(self.then.findData(second))
         self._sync()
         self._setting = False
+
+    def _offer(self, zoom: int) -> int:
+        """``zoom``, in both scale lists (added when it is not one of the map's)."""
+        zoom = int(zoom)
+        if zoom not in self._scales:
+            self._scales[zoom] = scale_text(zoom_load.scale_for_zoom(self.factor, zoom))
+            for combo in (self.until, self.then):
+                _insert_zoom(combo, zoom, "")  # (its text: _sync)
+        return zoom
 
     def value(self):
         """(appears from zoom, (mode, below zoom or None))."""
@@ -308,6 +352,7 @@ class ZoomLoadDialog(QDialog):
         self._updating = False
         # What each answer of the first page would load ("as it is" is now).
         self._answer_bytes = {}
+        zoom_load.ensure_speed(self.loads, self.zooms[1], speed)
         mine = self.loads  # (as given, they hold the suggestion of the speed set last)
         for answer in (zoom_load.BALANCED, FAST):
             if answer != speed:
@@ -549,6 +594,18 @@ class ZoomLoadDialog(QDialog):
             return True, tr("{}:<br>heavy, but worth seeing").format(what)
         return False, what
 
+    def _first(self, load) -> int:
+        """First zoom the layer can be shown at (its QGIS scale range counts)."""
+        return max(self.zooms[0], load.own_from)
+
+    def _first_labels(self, load) -> int:
+        return max(self.zooms[0], load.labels_own_from)
+
+    def _labels_zoom(self, load, start: int, labels: int) -> int:
+        """The labels' entry: labels that start with the layer are "with the
+        layer" (they follow it when its own scale is changed)."""
+        return self._first_labels(load) if labels <= max(start, self._first_labels(load)) else labels
+
     def _suggested_state(self):
         """{layer id: (appears from zoom, (mode, below), labels from zoom or
         None)} as suggested now (where nothing is suggested: as it is)."""
@@ -595,13 +652,19 @@ class ZoomLoadDialog(QDialog):
             start, (mode, below), labels = state[load.layer_id]
             picks = {}
             if load.draws_features:
-                picks["out"] = _OutPick(load.modes(), low, high, self.factor, self._changed,
-                                        load.merge_note if load.kind == "polygon" else "")
+                first = self._first(load)
+                picks["out"] = _OutPick(load.modes(), first, high, self.factor, self._changed,
+                                        load.merge_note if load.kind == "polygon" else "",
+                                        scale_text(zoom_load.scale_for_zoom(self.factor, first)) if first > low else "",
+                                        None if load.shown_to is None else load.shown_to - 1)
                 picks["out"].set_value(start, (mode, below), load.suggested_from)
                 self.table.setCellWidget(row, COL_OUT, picks["out"])
             if labels is not None:
-                picks["labels"] = _ScalePick(labels, low, high, self.factor, tr("with the layer"),
-                                             load.suggested_labels_from)
+                first = self._first_labels(load)
+                picks["labels"] = _ScalePick(
+                    self._labels_zoom(load, start, labels), first, max(first, high), self.factor,
+                    tr("from {} (QGIS limit)").format(scale_text(zoom_load.scale_for_zoom(self.factor, first)))
+                    if first > low else tr("with the layer"), load.suggested_labels_from)
                 self.table.setCellWidget(row, COL_LABELS, self._cell(picks["labels"]))
             else:
                 none = QLabel(tr("no labels") if not load.labels else tr("no label texts"))
@@ -651,7 +714,7 @@ class ZoomLoadDialog(QDialog):
             if "out" in picks:
                 picks["out"].set_value(start, (mode, below), load.suggested_from)
             if "labels" in picks and labels is not None:
-                picks["labels"].set_zoom(labels)
+                picks["labels"].set_zoom(self._labels_zoom(load, start, labels))
         self._updating = False
 
     def state(self):
@@ -750,8 +813,10 @@ class ZoomLoadDialog(QDialog):
             (start, mode, labels), (now_start, now_mode, now_labels) = state[load.layer_id], current[load.layer_id]
             parts = []
             if start != now_start:
-                parts.append(tr("always shown") if start <= self.zooms[0] else tr("hidden until zoomed in to {}").format(
-                    scale_text(zoom_load.scale_for_zoom(self.factor, start))))
+                scale = scale_text(zoom_load.scale_for_zoom(self.factor, start))
+                parts.append(tr("always shown") if start <= self.zooms[0]
+                             else tr("shown from {} (its QGIS limit)").format(scale) if start <= self._first(load)
+                             else tr("hidden until zoomed in to {}").format(scale))
             if mode != now_mode:
                 if mode[0] == "full":
                     parts.append(tr("every feature drawn again"))
@@ -763,7 +828,7 @@ class ZoomLoadDialog(QDialog):
                 with_layer, was_with = labels <= start, now_labels <= now_start
                 if with_layer and not was_with:
                     parts.append(tr("labels with the layer"))
-                elif not with_layer and labels != now_labels:
+                elif not with_layer and (labels != now_labels or start < now_start):
                     parts.append(tr("labels from {}").format(
                         scale_text(zoom_load.scale_for_zoom(self.factor, labels))))
             if parts:
@@ -801,11 +866,11 @@ class ZoomLoadDialog(QDialog):
         self.changes_title.setText(names.get(self.preset) or (
             tr("What changes with “{}”").format(speed_names()[self.preset]) if changes else tr("Nothing changes")))
         rows = ["<tr><td style='padding-right:18px'><b>{}</b></td><td>{}</td></tr>".format(
-            short_name(name, 40), "; ".join(parts)) for name, parts in changes]
+            html.escape(short_name(name, 40)), "; ".join(parts)) for name, parts in changes]
         same = [load.name for load in self.loads if load.name not in {name for name, _ in changes}]
         if same and changes:
             rows.append("<tr><td style='padding-right:18px'><b>{}</b></td><td style='color:{}'>{}</td></tr>".format(
-                tr("{} other layer(s)").format(len(same)) if len(same) > 3 else ", ".join(short_name(n, 30) for n in same),
+                tr("{} other layer(s)").format(len(same)) if len(same) > 3 else html.escape(", ".join(short_name(n, 30) for n in same)),
                 GREY, tr("no change")))
         self.changes_label.setText("<table cellspacing='3'>{}</table>".format("".join(rows)) if changes
                              else "<span style='color:{}'>{}</span>".format(GREY, tr("Every layer stays as it is.")))
@@ -828,13 +893,13 @@ class ZoomLoadDialog(QDialog):
             start = load.shown_from
             if "out" in picks and picks["out"].value()[0] != load.shown_from:
                 start = picks["out"].value()[0]
-                features = 0.0 if start <= self.zooms[0] else zoom_load.scale_for_zoom(self.factor, start)
+                features = 0.0 if start <= self._first(load) else zoom_load.scale_for_zoom(self.factor, start)
             if "labels" in picks:
                 zoom = picks["labels"].zoom()
                 with_layer, was_with = zoom <= start, load.labels_from <= load.shown_from
-                if with_layer and not was_with:
+                if with_layer and (not was_with or start < load.shown_from):
                     labels = 0.0  # (hidden there anyway: no labels limit of its own)
-                elif not with_layer and zoom != load.labels_from:
+                elif not with_layer and (zoom != load.labels_from or start < load.shown_from):
                     labels = picks["labels"].scale()
             if features is None and labels is None:
                 continue
@@ -875,6 +940,7 @@ class SlowMapQuestion(QDialog):
                       if len(names) > 1 else
                       tr("{} has many things too small to see, or too many labels, when the whole area is "
                          "on screen. They can appear as the visitor zooms in.").format(listed))
+        text.setTextFormat(Qt.TextFormat.PlainText)  # (a layer name may hold "<")
         text.setWordWrap(True)
         layout.addWidget(text)
         bars = self.bars = LoadBars()

@@ -355,5 +355,11 @@ def preview_settings(project, layers: List[QgsMapLayer], extent_3857: QgsRectang
     settings.setOutputDpi(96)
     settings.setExtent(QgsRectangle(centre.x() - width / 2, centre.y() - height / 2,
                                     centre.x() + width / 2, centre.y() + height / 2))
+    # Degrees per pixel are only a guess at the scale QGIS works out from them
+    # (and it is the one the layers' scale limits are compared with).
+    if crs.isGeographic() and settings.scale() > 0:
+        box = settings.extent()
+        box.scale(scale / settings.scale())
+        settings.setExtent(box)
     settings.setBackgroundColor(project.backgroundColor())
     return settings

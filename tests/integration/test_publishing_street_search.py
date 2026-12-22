@@ -95,3 +95,20 @@ def test_a_missing_source_is_a_warning(tmp_path):
     assert any("Street search" in w for w in result.warnings)
     manifest, _entries = _search(result)
     assert STREETS_LAYER not in manifest["layers"]
+
+
+def test_a_spike_of_the_extent_polygon_does_not_stop_the_export(plugin, tmp_path):  # pylint: disable=unused-argument
+    """makeValid() keeps a spike of the polygon as a line: a street crossing
+    it gave a point or a collection, and the export ended with TypeError."""
+    project, profile, _parcels, _second = _setup(tmp_path)
+    area = _area(project)
+    x0, y0, x1, y1 = EXTENT.xMinimum(), EXTENT.yMinimum(), EXTENT.xMaximum(), EXTENT.yMaximum()
+    x, y = x0 + (x1 - x0) / 6, y0 + (y1 - y0) / 3
+    ring = [(x0, y0), (x, y0), (x, y), (x1, y1), (x, y), (x0, y), (x0, y0)]
+    geometry = QgsGeometry.fromPolygonXY([[QgsPointXY(*point) for point in ring]])
+    area.dataProvider().changeGeometryValues({next(area.getFeatures()).id(): geometry})
+    planet = protomaps_planet(str(tmp_path / "planet.pmtiles"))
+    profile.basemap.kind, profile.basemap.source, profile.basemap.max_zoom = "protomaps", planet, 14
+    profile.view.extent_mode, profile.view.extent_layer = "layer", area.id()
+    profile.interaction.street_search = True
+    assert export_local(project, profile, EXTENT).release

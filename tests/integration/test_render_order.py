@@ -43,6 +43,28 @@ def test_order_by_a_geometry_expression(plugin, tmp_path):
     ranks = {f["id"]: f[ORDER_FIELD] for f in saved.getFeatures()}
     assert ranks["C"] == 0, ranks
 
+
+def test_order_by_a_project_variable(plugin, tmp_path):
+    """The ranking request had no expression context: a variable was NULL
+    and the features kept the source's order."""
+    from q2vt_plugin.src.core.rules_exporter import ORDER_FIELD
+    from q2vt_plugin.src.core.rules_flattener import RulesFlattener
+    from q2vt_plugin.src.core.rules_exporter import RulesExporter
+    from qgis.core import QgsExpressionContextUtils
+    layer = zoning_layer(path=str(tmp_path / "z.gpkg"))
+    renderer = layer.renderer()
+    renderer.setOrderBy(QgsFeatureRequest.OrderBy(
+        [QgsFeatureRequest.OrderByClause('"width" * @turn', True)]))
+    renderer.setOrderByEnabled(True)
+    project = reset_project(layer)
+    QgsExpressionContextUtils.setProjectVariable(project, "turn", -1)
+    rules = RulesFlattener(0, 22, str(tmp_path), QgsProcessingFeedback()).flatten_all_rules()
+    (tmp_path / "utils").mkdir()
+    layers, _rules = RulesExporter(rules, EXTENT, 1, 22, str(tmp_path / "utils"), 0, QgsProcessingFeedback()).export()
+    ranks = {f["id"]: f[ORDER_FIELD] for f in layers[0].getFeatures()}
+    assert ranks == {"D": 0, "C": 1, "B": 2, "A": 3}
+
+
 def test_ordered_styles_get_sort_keys(plugin):
     from q2vt_plugin.src.core import maplibre_converter as mc
     from q2vt_plugin.src.core.rules_exporter import ORDER_FIELD

@@ -11,7 +11,7 @@ name are left untouched.
 
 import math
 import re
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 
 def enclosed(expression: str) -> str:
@@ -162,6 +162,53 @@ def substitute_geometry(expression: str, replacement: str) -> str:
         token = match.group(0)
         return f"({replacement})" if token.lower() in ("@geometry", "$geometry") else token
     return _TOKEN_RE.sub(swap, expression or "")
+
+
+# Functions evaluating their arguments on another layer's features (the
+# columns and the feature id there are that layer's).
+OTHER_LAYER_FUNCTIONS = frozenset({
+    "aggregate", "relation_aggregate", "overlay_contains", "overlay_crosses",
+    "overlay_disjoint", "overlay_equals", "overlay_intersects", "overlay_nearest",
+    "overlay_touches", "overlay_within"})
+
+
+def function_calls(expression: str, names) -> List[Tuple[int, int]]:
+    """(start, end) of every outermost call of the functions ``names`` in
+    ``expression``, outside string literals, quoted identifiers and comments."""
+    token = re.compile(_LEXEME + r"|(?<![\w$@])(" + "|".join(sorted(names)) + r")\s*\(|[()]",
+                       re.IGNORECASE | re.DOTALL)
+    calls, start, depth = [], None, 0
+    for match in token.finditer(expression or ""):
+        text = match.group(0)
+        if text == "(" or match.group(1):
+            if start is None and match.group(1):
+                start, depth = match.start(), 0
+            depth += 1
+        elif text == ")":
+            depth -= 1
+            if start is not None and depth == 0:
+                calls.append((start, match.end()))
+                start = None
+    return calls
+
+
+_FEATURE_ID_RE = re.compile(_LEXEME + r"|(?<!\w)[$@]id\b", re.IGNORECASE | re.DOTALL)
+
+
+def bind_feature_id(expression: str, replacement: str) -> str:
+    """``$id`` / ``@id`` of the evaluated feature replaced by
+    ``replacement``: not in literals and comments, nor in an aggregate's or
+    overlay's arguments, where they are another layer's features."""
+    if not expression or not re.search(r"[$@]id\b", expression, re.IGNORECASE):
+        return expression
+    others = function_calls(expression, OTHER_LAYER_FUNCTIONS)
+
+    def swap(match):
+        if match.group(0).lower() not in ("$id", "@id") or \
+                any(start <= match.start() < end for start, end in others):
+            return match.group(0)
+        return replacement
+    return _FEATURE_ID_RE.sub(swap, expression)
 
 
 def bind_geometry(expression: str, geometry_expression: str) -> str:

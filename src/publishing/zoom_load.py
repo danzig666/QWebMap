@@ -122,6 +122,11 @@ class LayerLoad:
     mode_needed: bool = False
     styles: int = 1                 # distinct symbols of the renderer
     merge_note: str = ""            # why merging does not suit it ("": it does)
+    shown_to: Optional[int] = None  # last zoom it is shown at (its zoomed-in limit); None: every one
+    labels_to: Optional[int] = None  # the same for its labels
+    own_from: int = 0               # first zoom its QGIS scale range allows (the web map cannot widen it)
+    labels_own_from: int = 0        # the same for the labels' own QGIS scale range
+    speed: int = BALANCED           # the speed (index into SPEEDS) of the suggestions
 
     def drawn(self, zoom: int, mode: Optional[str] = None, below: Optional[int] = None) -> Tuple[float, float]:
         """(features, bytes) of the busiest tile at a zoom drawn in a mode
@@ -249,10 +254,22 @@ def _visible_from(layer: QgsVectorLayer, config, factor: float, min_zoom: int,
     return max(min_zoom, int(math.floor(zoom_for_scale(factor, low) + 1e-6))) if low else min_zoom
 
 
+def _first_zoom(factor: float, scale: float) -> int:
+    """First zoom something hidden zoomed out beyond ``scale`` is shown at."""
+    return max(0, int(math.floor(zoom_for_scale(factor, scale) + 1e-6)))
+
+
+def _last_zoom(factor: float, scale: float) -> Optional[int]:
+    """Last zoom something hidden zoomed in beyond ``scale`` is shown at
+    (0: no limit, None)."""
+    return max(0, int(math.floor(zoom_for_scale(factor, scale) + 1e-6))) if scale and scale > 0 else None
+
+
 def analyse_layer(layer: QgsVectorLayer, config, extent_3857: QgsRectangle, zooms: Tuple[int, int],
                   factor: float, project, seed: int = 7) -> Optional[LayerLoad]:
     """The zoomed-out load of one vector layer inside the extent, or None
     when no feature of it is there."""
+    from .qgis_model import layer_scale_range  # pylint: disable=import-outside-toplevel
     min_zoom, max_zoom = zooms
     to_layer = QgsCoordinateTransform(QgsCoordinateReferenceSystem("EPSG:3857"), layer.crs(), project)
     to_web = QgsCoordinateTransform(layer.crs(), QgsCoordinateReferenceSystem("EPSG:3857"), project)
@@ -331,6 +348,9 @@ def analyse_layer(layer: QgsVectorLayer, config, extent_3857: QgsRectangle, zoom
     mode, below = getattr(config, "zoomed_out", "full"), getattr(config, "zoomed_out_below", None)
     if mode in ("merged", "image") and below:
         load.zoomed_out, load.zoomed_out_below = mode, int(below)
+    load.shown_to = load.labels_to = _last_zoom(factor, layer_scale_range(layer, config)[1])
+    if layer.hasScaleBasedVisibility() and layer.minimumScale() > 0:
+        load.own_from = _first_zoom(factor, layer.minimumScale())
     scale_up = len(ids) / len(centres)
     typical = statistics.median(sizes) if kind != "point" else 0.0
     load.feature_px = typical / pixel_size(0)
@@ -339,8 +359,11 @@ def analyse_layer(layer: QgsVectorLayer, config, extent_3857: QgsRectangle, zoom
         load.labels = True
         load.labels_from = _visible_from(layer, config, factor, min_zoom, labels=True)
         if settings.scaleVisibility and settings.minimumScale > 0:  # the labels' own QGIS limit
-            load.labels_from = max(load.labels_from,
-                                   int(math.floor(zoom_for_scale(factor, settings.minimumScale) + 1e-6)))
+            load.labels_own_from = _first_zoom(factor, settings.minimumScale)
+            load.labels_from = max(load.labels_from, load.labels_own_from)
+        if settings.scaleVisibility and settings.maximumScale > 0:
+            last = _last_zoom(factor, settings.maximumScale)
+            load.labels_to = last if load.labels_to is None else min(load.labels_to, last)
         texts = [n for n in label_lengths if n]
         load.label_share = len(texts) / len(label_lengths) if label_lengths else 0.0
         chars = statistics.mean(texts) if texts else 0.0
@@ -369,6 +392,10 @@ def analyse_layer(layer: QgsVectorLayer, config, extent_3857: QgsRectangle, zoom
         if load.labels:
             label_bytes = 16.0 + 8.0 + (per_feature if kind == "polygon" else 0.0)  # point, text, polygon
             load.label_bytes[zoom] = int(tile_features * load.label_share * label_bytes)
+            if load.labels_to is not None and zoom > load.labels_to:
+                load.label_bytes[zoom] = 0
+        if load.shown_to is not None and zoom > load.shown_to:  # zoomed in past its limit: not drawn
+            load.tile_features[zoom] = load.tile_bytes[zoom] = 0
     _suggest(load, max_zoom)
     return load
 
@@ -448,8 +475,11 @@ def _suggest(load: LayerLoad, max_zoom: int, speed: Speed = SPEEDS[BALANCED]) ->
     load.suggested_mode = load.suggested_mode_below = None
     load.mode_needed = False
     start = load.shown_from
+    # Never hidden up to (or past) its zoomed-in limit: it would be shown nowhere.
+    last = max_zoom if load.shown_to is None else min(max_zoom, load.shown_to - 1)
+    last_labels = max_zoom if load.labels_to is None else min(max_zoom, load.labels_to - 1)
     if load.draws_features and load.heavy(start, speed.heavy) and not _feature_visible(load, start, speed):
-        for zoom in range(start + 1, max_zoom + 1):
+        for zoom in range(start + 1, last + 1):
             if _feature_visible(load, zoom, speed):
                 load.suggested_from = zoom
                 break
@@ -479,7 +509,7 @@ def _suggest(load: LayerLoad, max_zoom: int, speed: Speed = SPEEDS[BALANCED]) ->
         return load.kind != "polygon" or load.feature_px * 2 ** zoom >= speed.label_room * width
     if placeable(begin):
         return
-    for zoom in range(begin + 1, max_zoom + 1):
+    for zoom in range(begin + 1, last_labels + 1):
         if placeable(zoom):
             load.suggested_labels_from = zoom
             return
@@ -487,8 +517,16 @@ def _suggest(load: LayerLoad, max_zoom: int, speed: Speed = SPEEDS[BALANCED]) ->
 
 def resuggest(loads: List[LayerLoad], max_zoom: int, speed: int) -> None:
     """The suggestions again at another speed (index into SPEEDS)."""
+    speed = max(0, min(len(SPEEDS) - 1, int(speed)))
     for load in loads:
-        _suggest(load, max_zoom, SPEEDS[max(0, min(len(SPEEDS) - 1, speed))])
+        _suggest(load, max_zoom, SPEEDS[speed])
+        load.speed = speed
+
+
+def ensure_speed(loads: List[LayerLoad], max_zoom: int, speed: int) -> None:
+    """``resuggest`` unless the loads hold that speed's suggestions already."""
+    if any(load.speed != speed for load in loads):
+        resuggest(loads, max_zoom, speed)
 
 
 def fingerprint(project, profile, extent_3857: QgsRectangle) -> Optional[str]:

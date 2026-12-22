@@ -495,6 +495,13 @@ class S3Provider(Provider):
             raise PublishingError("Q2VT_PUB_PATH_UNSAFE", release_id)
         prefix = f"{self.prefix}/releases/{release_id}/"
         deleted, token = 0, None
+        # release.json first: a release left half deleted is no longer listed
+        # as complete (and offered for a rollback).
+        listed = f"releases/{release_id}/release.json"
+        if self.head(listed):
+            self._call("delete_objects", Bucket=self.bucket,
+                       Delete={"Objects": [{"Key": self.key(listed)}], "Quiet": True})
+            deleted = 1
         while True:
             params = {"Bucket": self.bucket, "Prefix": prefix}
             if token:

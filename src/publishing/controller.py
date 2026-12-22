@@ -1181,6 +1181,7 @@ def _street_area(project, profile, extent_3857):
     (merged), or the export extent."""
     from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsGeometry,  # pylint: disable=import-outside-toplevel
                            QgsRectangle, QgsVectorLayer, QgsWkbTypes)
+    from ..utils.geometry_parts import polygon_parts  # pylint: disable=import-outside-toplevel
     wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
     layer = project.mapLayer(profile.view.extent_layer) \
         if profile.view.extent_mode == "layer" and profile.view.extent_layer else None
@@ -1192,7 +1193,7 @@ def _street_area(project, profile, extent_3857):
             if geometry.isEmpty():
                 continue
             geometry.transform(to_wgs84)
-            parts.append(geometry.makeValid())
+            parts.append(polygon_parts(geometry.makeValid()))
         if parts:
             return QgsGeometry.unaryUnion(parts), layer.name()
     box = extent_3857 if hasattr(extent_3857, "xMinimum") else QgsRectangle(*extent_3857)
@@ -1249,8 +1250,8 @@ def _address_records(project, profile, street_area, pieces, progress, warnings) 
     """House numbers of the address layer inside the street search area, as
     search records "street number" (the street: its field, else the nearest
     named OpenStreetMap street)."""
-    from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsGeometry,  # pylint: disable=import-outside-toplevel
-                           QgsVectorLayer)
+    from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException,  # pylint: disable=import-outside-toplevel
+                           QgsGeometry, QgsVectorLayer)
     from . import basemap  # pylint: disable=import-outside-toplevel
     config = profile.interaction
     layer = project.mapLayer(config.address_layer_id)
@@ -1271,7 +1272,10 @@ def _address_records(project, profile, street_area, pieces, progress, warnings) 
         geometry = QgsGeometry(feature.geometry())
         if geometry.isEmpty():
             continue
-        geometry.transform(to_wgs84)
+        try:
+            geometry.transform(to_wgs84)
+        except QgsCsException:  # a point outside the CRS's area: left out
+            continue
         point = geometry if enum_int(geometry.type()) == 0 and not geometry.isMultipart() else geometry.pointOnSurface()
         if engine and not engine.intersects(point.constGet()):
             continue
@@ -1296,6 +1300,7 @@ def _street_records(street_area, profile, prepared_basemap, progress, warnings,
     (from the bundled basemap, or read from its source when there is none).
     A failure is a warning: the map is published without street search."""
     from qgis.core import QgsGeometry, QgsPointXY  # pylint: disable=import-outside-toplevel
+    from ..utils.geometry_parts import line_parts  # pylint: disable=import-outside-toplevel
     from . import basemap  # pylint: disable=import-outside-toplevel
     area, area_name = street_area
     if area.isEmpty():
@@ -1309,7 +1314,7 @@ def _street_records(street_area, profile, prepared_basemap, progress, warnings,
             return [line]
         if not engine.intersects(geometry.constGet()):
             return []
-        inside = geometry.intersection(area)
+        inside = line_parts(geometry.intersection(area))
         if inside.isEmpty():
             return []
         parts = inside.asMultiPolyline() if inside.isMultipart() else [inside.asPolyline()]

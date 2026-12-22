@@ -79,7 +79,13 @@ export class Legend {
       const [w, s, e, n] = source.bounds || [-180, -90, 180, 90];
       const overlaps = !(e < bounds.getWest() || w > bounds.getEast() || n < bounds.getSouth() || s > bounds.getNorth());
       const layer = this.control.layers.get(source.layerId);
-      if (overlaps && zoom >= (layer?.minZoom ?? 0) && zoom < (layer?.maxZoom ?? 99)) layers.add(source.layerId);
+      if (overlaps && zoom >= (layer?.minZoom ?? 0) && zoom < (layer?.maxZoom ?? 99)) {
+        const image = layer?.geometry !== "raster" && this.manifest.components.some((c) => c.layerId === source.layerId && c.role === "image");
+        if (image && !this.control.imageAt(source.layerId, zoom)) continue;  // its features are drawn here
+        layers.add(source.layerId);
+        // A vector layer drawn as an image zoomed out: any of its rules may be in it.
+        if (image) for (const rule of this.manifest.rules) if (rule.layerId === source.layerId) rules.add(rule.id);
+      }
     }
     return { layers, rules };
   }
@@ -181,7 +187,7 @@ export class Legend {
           item.append(el("span", "q2vt-legend-blank"));  // labels only: aligned with the others
         }
         item.append(el("span", "", single ? layer.title : rule.title), ...(single ? zoomTo(layer) : []));
-        if (!print && !this.control.availableAt(rule.componentIds, zoom)) {
+        if (!print && !(rule.id ? this.control.ruleAvailableAt(rule, zoom) : this.control.availableAt(rule.componentIds, zoom))) {
           item.classList.add("q2vt-muted");
           item.title = t("app.outOfScale");
         }

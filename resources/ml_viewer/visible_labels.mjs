@@ -296,6 +296,7 @@ export function enableVisibleLabels(map, maplibregl, sourceId = "q2vt_tiles", op
       if (group.always) moved.layout["text-size"] = scaledTextSize(moved.layout["text-size"]);
       delete moved.layout["text-variable-anchor"];
       delete moved.layout["text-radial-offset"];
+      delete moved.layout["text-variable-anchor-offset"];
       // Line labels are placed here clear of the other labels (by their
       // drawn size, as QGIS does). MapLibre's collision boxes take the text
       // size of the next whole zoom - up to twice the drawn size for map-unit

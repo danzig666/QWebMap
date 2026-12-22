@@ -96,6 +96,17 @@ def test_multipart_and_listing(moto, tmp_path):
     assert provider.list_releases() == ["r-20260101T000000Z-aaaaaaaa"]
     assert provider.delete_release("r-20260101T000000Z-aaaaaaaa") == 1
     assert provider.list_releases() == []
+    # release.json goes first: what is left of a failed deletion is not a complete release.
+    for name in ("data/a.bin", "release.json"):
+        provider.put_bytes(f"releases/r-20260101T000000Z-aaaaaaaa/{name}", b"x", "text/plain", "no-cache")
+    order = []
+    call = provider._call  # pylint: disable=protected-access
+
+    def recorded(operation, **params):
+        order.extend(o["Key"].rsplit("/", 1)[-1] for o in params.get("Delete", {}).get("Objects", []))
+        return call(operation, **params)
+    provider._call = recorded  # pylint: disable=protected-access
+    assert provider.delete_release("r-20260101T000000Z-aaaaaaaa") == 2 and order == ["release.json", "a.bin"]
 
 
 def test_full_publish_against_moto(moto, tmp_path):

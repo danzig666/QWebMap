@@ -128,3 +128,33 @@ def test_html_entities_get_their_glyphs(plugin, tmp_path):
     _labelled_points(path, "Caf&eacute; &#8364;5&nbsp;x AT&amp;T")
     chars = GlyphGenerator._extract_unique_chars([path], "t")  # pylint: disable=protected-access
     assert {"é", "€", " ", "&", "a", "m", "p", ";"} <= chars, chars
+
+
+def test_line_breaks_of_the_html_source_are_spaces(plugin):
+    """QGIS reads them as HTML does; every one started a line on the web.
+    The label's own wrap character still does."""
+    from qgis.core import QgsExpression
+    from q2vt_plugin.src.core.fidelity import html_labels  # pylint: disable=import-error
+    for text, expected in (("plain\ntext", "plain text"), ("<b>a</b>\r\n  b", "<b>a</b> b"),
+                           ("<p>one</p>\n<p>two</p>\n", "<p>one</p><p>two</p>"),
+                           ("a<br/>\nb\n<br>c", "a<br/>b<br>c"), ("one line", "one line")):
+        expression = html_labels.source_newlines_dropped(QgsExpression.quotedString(text))
+        assert QgsExpression(expression).evaluate() == expected
+
+
+def test_html_labels_with_source_line_breaks_are_one_line(plugin, tmp_path, export):  # noqa: F811
+    layer = _labelled_points(str(tmp_path / "p.gpkg"), "<b>one</b>\nline|next")
+    settings = layer.labeling().settings()
+    settings.wrapChar = "|"
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    _exporter, result = export(layer, min_zoom=14, max_zoom=14)
+    from osgeo import ogr
+    texts = []
+    for root, _dirs, files in os.walk(result):
+        for name in files:
+            if name.endswith(".mbtiles") or name.endswith(".pmtiles"):
+                data = ogr.Open(os.path.join(root, name))
+                for source in (data.GetLayer(i) for i in range(data.GetLayerCount())):
+                    if source.GetLayerDefn().GetFieldIndex("q2vt_label_h1") >= 0:
+                        texts += [feature["q2vt_label_h0"] + feature["q2vt_label_h1"] for feature in source]
+    assert texts and set(texts) == {"one line\nnext"}, texts

@@ -137,11 +137,17 @@ def test_waiting_for_helpers_keeps_the_window_served(monkeypatch):
     import queue  # pylint: disable=import-outside-toplevel
     import export_workers  # pylint: disable=import-outside-toplevel
     monkeypatch.setattr(export_workers, "_READY_TIMEOUT_S", 0.5)
+    killed = []
+
+    class Late:  # a helper that never answers
+        def kill(self):
+            killed.append(1)
     pool = object.__new__(export_workers.WorkerPool)
-    pool.workers, pool.alive, pool.error, pool.results = [None], [True], "", queue.Queue()
+    pool.workers, pool.alive, pool.error, pool.results = [Late()], [True], "", queue.Queue()
     pumped = []
     assert pool.wait_ready("3.44", lambda: False, lambda: pumped.append(1)) == []
     assert len(pumped) >= 2 and pool.alive == [False]
+    assert killed == [1]  # not left running beside the export
 
 
 def test_a_helper_sending_what_cannot_be_read_is_stopped():

@@ -2603,3 +2603,29 @@ Reimplemented, no code copied.
 
 * `ZoomLoadDialog._centre` after every resize in `show_layers`: over the Publish window, the wide
   layer page (or a window that would hang off) in the middle of the screen (`_screen_area`).
+
+## 4.65.3 — bug review of the whole code
+
+* **Zoomed out:** `zoom_load.LayerLoad` knows the layer's own QGIS limits (`shown_to`, `labels_to`, `own_from`,
+  `labels_own_from`); `rules_flattener._cut_features_below` and `tiles_generator._merged_members` leave the last
+  tile zoom whole. Tests: test_zoomed_out_modes.py, test_publish_scale_limits.py.
+* **Publish window:** unreachable layers keep their settings (`_unreachable`), `_project_written` stores the open
+  window's settings when the project is saved, `_watch_export` follows the layer tree and themes. Tests:
+  test_publish_dialog_review.py.
+* **Publishing:** raster cache key (nodata per band, none for VRT/XML sources), `utils/geometry_parts.py`,
+  uploads cancelled on the first error, `release.json` deleted first with a release.
+* **Exporter:** `_bind_source_values`: `$id`/`@id` read `q2vt_source_id` (the source's ids, kept only when an
+  expression reads them), `represent_value()` becomes a value -> description table (up to 2000 values);
+  `_geometry_fields` lends the geometry step its fields; `_unusable_fid`. Cache keys are None for expressions
+  reading outside state or custom functions (`_OUTSIDE_STATE`, `export_cache.custom_functions`). Tests:
+  test_expression_semantics.py, test_exporter_robustness.py, test_export_cache.py, test_export_workers.py.
+* **Converter:** `_apply_marker_background` (shields: one image per text length class, frame shape "square"),
+  `color_over_halo` (text opacity mixed into the colour over the buffer), `get_text_line_height` and
+  `keep_first_line`, `_data_defined_faces`, `_dashes_per_width`, `unread_part_properties` (reported as
+  `Q2VT_DDP_NO_EMITTER`). Tests: test_label_backgrounds_buffers.py, test_label_font_style.py, test_label_units.py.
+* **Materializer:** assistants are written into the generated field (`ddp_fetcher.property_expression`), hatches
+  with a data-defined angle/distance (`mat._hatch_values`), `inherit_opacity` everywhere, `_projected` skips
+  features outside the CRS. Tests: test_materialize.py, test_parent_opacity.py, test_sprites.py.
+* **Viewer:** `Basemap.set` reopens a missing archive, `StyleControl.ruleAvailableAt` / `imageAt`, a filter ignores
+  fields a search record does not hold, `parsePseudoDict` returns null for plain text in braces. Tests:
+  tests/browser/test_web_viewer_review.py.

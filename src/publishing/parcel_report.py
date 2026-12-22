@@ -33,6 +33,7 @@ from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform, Qgs
                        QgsRenderContext, QgsSpatialIndex, QgsSymbolLayerUtils, QgsWkbTypes)
 from qgis.PyQt.QtCore import QSize
 
+from ..utils.geometry_parts import polygon_parts
 from .errors import PublishingError
 from .feature_index import shard_key
 from .identifiers import key_expression
@@ -208,7 +209,10 @@ class _Index:
             except Exception:  # noqa: BLE001
                 continue
             if not geometry.isGeosValid():
-                geometry = geometry.makeValid()
+                kind, valid = geometry.type(), geometry.makeValid()
+                geometry = polygon_parts(valid) if kind == QgsWkbTypes.PolygonGeometry else valid
+                if geometry.isEmpty():
+                    continue
             if buffer_m > 0:
                 geometry = geometry.buffer(buffer_m, 8)
             description = legend.describe(feature) if legend is not None else None
@@ -242,7 +246,7 @@ def split_by_lines(polygon: QgsGeometry, lines: List[QgsGeometry]) -> List[QgsGe
     for face in faces.asGeometryCollection() if not faces.isEmpty() else []:
         if face.isEmpty() or not polygon.contains(face.pointOnSurface()):
             continue
-        face = face.intersection(polygon)
+        face = polygon_parts(face.intersection(polygon))
         if not face.isEmpty():
             out.append(face)
     return out or [polygon]
@@ -401,7 +405,7 @@ def build_parcel_report(project, profile: PublicationProfile, extent_3857: QgsRe
             continue
         geometry.transform(to_work)
         if not geometry.isGeosValid():
-            geometry = geometry.makeValid()
+            geometry = polygon_parts(geometry.makeValid())
         if key in records:
             duplicates += 1
             continue
@@ -488,7 +492,8 @@ def _parcel(key, feature, geometry, info, zones, zone_legend, cuts, restrictions
     for zone in zones.near(geometry):
         if not zone.geometry.intersects(geometry):
             continue
-        piece = zone.geometry.intersection(geometry)
+        # (A zone also running along the parcel's edge: polygons and lines.)
+        piece = polygon_parts(zone.geometry.intersection(geometry))
         if piece.isEmpty() or _area(piece) < info.min_area:
             continue
         lines = [line.geometry for _, index in cuts for line in index.near(piece)]

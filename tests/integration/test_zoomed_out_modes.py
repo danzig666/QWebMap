@@ -127,3 +127,26 @@ def test_merged_mode_reads_rule_numbers_of_three_digits(plugin):  # pylint: disa
     for name in ("t00d01r07g02c02", "t00d01r100g02c02", "t00d100r1234g02c01"):
         match = GDALTilesGenerator._DATASET.search(name)  # pylint: disable=protected-access
         assert match and (match.group(1), match.group(2)) == ("00", "02"), name
+
+
+def test_the_zoom_may_lie_beyond_the_last_tile_zoom(plugin, tmp_path):
+    """The tiles end at zoom 13 (a lower Maximum tile zoom, or tiles capped
+    at the data's detail), the layer is drawn lighter below 15: the web map
+    enlarges the last tiles, so they hold the features shown from 15 on."""
+    _manifest, style, names, _release = _export(tmp_path / "image", "image", below=15)
+    fills = [layer for layer in style["layers"] if layer["type"] in ("fill", "line")]
+    assert fills and all(layer["metadata"].get("q2vt:hidden-below", layer.get("minzoom")) == 15 for layer in fills)
+    image = next(layer for layer in style["layers"] if layer["type"] == "raster")
+    assert image["maxzoom"] == 15
+    polygons = {z: sum(n for name, n in found.items() if "t00" in name) for z, found in names.items()}
+    assert polygons.get(13) and not polygons.get(12)
+    # Merged: the zooms before the last are joined, the last keeps every feature.
+    from publishing import mvt
+    _manifest, _style, _names, release = _export(tmp_path / "merged", "merged", below=15)
+    ids = {}
+    with open_pmtiles(os.path.join(release, "data", "map.pmtiles")) as archive:
+        for (z, _x, _y), data in archive.tiles():
+            for name, layer in mvt.decode(data).items():
+                if "t00" in name and not name.endswith("_vp"):
+                    ids.setdefault(z, set()).update("q2vt_orig_id" in f["properties"] for f in layer["features"])
+    assert ids[12] == {False} and ids[13] == {True}

@@ -604,7 +604,7 @@ The window opens with one question; the details are one click away. Scales are w
 
 **Pitfalls**
 
-- Settings live in the project: after Save settings, also save the project file.
+- Settings live in the project: after Save settings, also save the project file. Saving the project while the window is open stores what is set in it, too.
 - If the project was saved under another name or in another folder, every setting is kept, and so is the web map (same address). The window asks only where to export: **Keep the folder**, **Next to this project** (its `web_maps` folder) or **Choose a folder…** (not asked when the new file is in the same folder). Both projects now publish one map: for a separate one, use *Settings file… › Export settings to a file…*, then *Import settings from a file…* and answer No (a new web map).
 - Invalid settings are not saved on Close; the last valid ones stay. Closing with such changes first asks "Close without saving?" and lists what to fix.
 - Opening another project closes the window; its settings are not saved into the new project.

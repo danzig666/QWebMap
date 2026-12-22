@@ -500,10 +500,13 @@ export async function mount({ map, manifest, manifestUrl, pageUrl, assetsUrl, ma
     // What the map draws: a basemap that failed to load leaves the previous
     // one, and choosing it again tries again.
     let shown = basemap.active;
-    if (shown !== state.value.basemap) switcher.sync(shown);
-    state.onChange((value) => {
-      if (value.basemap === shown) return;
-      const id = (shown = value.basemap);
+    // The choice asked for last, loaded or not: other changes (a layer, an
+    // opacity) do not ask for a failed one again, choosing it does.
+    let requested = state.value.basemap;
+    if (shown !== requested) switcher.sync(shown);
+    state.onChange((value, reason) => {
+      if (value.basemap === requested && (reason !== "basemap" || value.basemap === shown)) return;
+      const id = (shown = requested = value.basemap);
       basemap.set(id).then(() => {
         switcher.sync(shown);
         attribution.parts = [manifest.attribution, shown !== "none" ? basemap.attribution(shown) : null];

@@ -54,7 +54,7 @@ def site(plugin, tmp_path):
     return build_site(tmp_path)
 
 
-def build_site(tmp_path, **profile_changes):
+def build_site(tmp_path, street=None, **profile_changes):
     """Two parcels in EOV, three zones, regulation line, zone boundary and
     four restriction layers, published with the parcel report."""
     project = reset_project()
@@ -63,7 +63,7 @@ def build_site(tmp_path, **profile_changes):
                      (("100/2", "", "Szabó Éva"), box(100, 0, 150, 40))], tmp_path / "parcels.gpkg")
     zoning = layer("Polygon", "Szabályozás színek", ["szab_ov", "p_beepszaz"],
                    [(("Lke-1", "30"), box(0, 8, 70, 40)), (("Gksz", "50"), box(70, 8, 150, 40)),
-                    (("Köu", None), box(0, 0, 150, 8))])
+                    (("Köu", None), street or box(0, 0, 150, 8))])
     zoning.setRenderer(QgsCategorizedSymbolRenderer("szab_ov", [
         QgsRendererCategory("Lke-1", QgsFillSymbol.createSimple({"color": "255,200,0"}), "Lke-1 – Kertvárosias", True),
         QgsRendererCategory("Gksz", QgsFillSymbol.createSimple({"color": "150,0,150"}), "Gksz – Gazdasági", True),
@@ -239,3 +239,20 @@ def test_legend_graphic_draws_map_unit_lines_at_map_scale(plugin):
              for x in range(image.width())]
     assert max(sum(column) for column in inked) <= 3
     assert not any(inked[0]) and not any(inked[-1])  # padded, not cut at the edge
+
+
+def test_a_zone_running_along_the_parcels_edge_keeps_its_cut_lines(plugin, tmp_path):
+    """Zone ∩ parcel is then a polygon and a line (a GeometryCollection): it
+    is still cut by the regulation lines and names them."""
+    piece = QgsGeometry.fromWkt("GEOMETRYCOLLECTION(POLYGON((0 0, 60 0, 60 40, 0 40, 0 0)), LINESTRING(60 0, 100 0))")
+    from q2vt_plugin.src.utils.geometry_parts import line_parts, polygon_parts  # pylint: disable=import-error
+    faces = split_by_lines(polygon_parts(piece), [QgsGeometry.fromWkt("LINESTRING(30 -5, 30 45)")])
+    assert sorted(round(face.area()) for face in faces) == [1200, 1200]
+    assert round(line_parts(piece).length()) == 40 and polygon_parts(line_parts(piece)).isEmpty()
+    street = box(0, 0, 150, 8).combine(box(-10, 0, 0, 40))  # wraps the corner lot 100/1
+    zones = {}
+    for name, geometry in (("plain", box(0, 0, 150, 8)), ("wrapped", street)):
+        (tmp_path / name).mkdir()
+        record = build_site(tmp_path / name, street=geometry)["records"]["100/1"]
+        zones[name] = [(part["c"], part["a"], part["b"]) for part in record["p"]]
+    assert zones["wrapped"] == zones["plain"] and any(part[2] for part in zones["plain"])

@@ -496,3 +496,36 @@ def test_retention_keeps_complete_releases_over_interrupted_ones(env):
     assert provider.list_releases() == [stale, ids[0], ids[1], fresh]
     assert retention_plan(provider, keep=2) == [stale]
     assert retention_plan(provider, keep=1) == sorted([stale, earlier])
+
+
+def test_a_lost_connection_ends_the_upload_at_once(tmp_path):
+    """The files not started yet are not tried one by one (each through its
+    retries) before the error shows."""
+    import hashlib  # pylint: disable=import-outside-toplevel
+    import threading  # pylint: disable=import-outside-toplevel
+    import time  # pylint: disable=import-outside-toplevel
+    release = tmp_path / "release"
+    release.mkdir()
+    files = []
+    for number in range(200):
+        data = b"x%d" % number
+        (release / f"f{number}.txt").write_bytes(data)
+        files.append({"path": f"f{number}.txt", "size": len(data), "contentType": "text/plain",
+                      "sha256": hashlib.sha256(data).hexdigest()})
+    (release / "release.json").write_text(json.dumps({"releaseId": "r1", "files": files}), encoding="utf-8")
+
+    class Offline:
+        kind, prefix, tried, lock = "s3", "p", 0, threading.Lock()
+
+        def head(self, _relative):
+            return None
+
+        def put_file(self, *_args, **_options):
+            with self.lock:
+                self.tried += 1
+            time.sleep(0.01)
+            raise PublishingError("Q2VT_PUB_UPLOAD", "network down")
+    provider = Offline()
+    with pytest.raises(PublishingError):
+        upload_release(provider, str(release), "r1", str(tmp_path / "journal.json"))
+    assert provider.tried < 20
