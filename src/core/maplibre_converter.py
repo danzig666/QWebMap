@@ -6792,6 +6792,8 @@ class QgisMapLibreStyleExporter:
         either end (a doubled stroke was twice QGIS's at the whole zoom). An
         ellipse is scaled whole with the icon: its ring is drawn at the
         stroke's share of the frame (_ellipse_ring)."""
+        if isinstance(frame, dict):  # an SVG or marker symbol: drawn already
+            return frame.get(zoom, frame[min(frame)])
         background, text_ems = frame
         if _enum_int(background.type(), 0) in (2, 3):
             ring = self._ellipse_ring(background, text_ems, size, zoom) if text_ems else None
@@ -6883,33 +6885,22 @@ class QgisMapLibreStyleExporter:
 
     def _background_image(self, background, stroke_px: Optional[float] = None,
                           zoom: Optional[float] = None, radius_px: Optional[float] = None,
-                          density: int = 1) -> Optional[str]:
+                          density: int = 1, marker_px: Optional[float] = None) -> Optional[str]:
         """Sprite for a label background shape (rectangle/ellipse/SVG/marker).
         ``stroke_px`` / ``radius_px`` override the frame stroke / corner
         radius (per-zoom frames); ``zoom``: the zoom map-unit sizes are drawn
         at (a fixed map-unit frame, scaled by icon-size); ``density``: image
-        px per logical px (a frame scaled up by icon-size)."""
+        px per logical px (a frame scaled up by icon-size); ``marker_px``:
+        the size an SVG or marker symbol is drawn at."""
         from .fidelity.patterns import frame_image  # pylint: disable=import-outside-toplevel
         shape = _enum_int(background.type(), 0)
         names = {0: "rectangle", 1: "rectangle", 2: "ellipse", 3: "ellipse", 4: "svg", 5: "marker"}
         kind = names.get(shape, "rectangle")
-        if kind == "marker":
-            marker = background.markerSymbol()
-            if marker is None:
-                return None
-            name = self._next_name("marker")
-            self.marker_symbols[name] = SpriteRequest(marker.clone(), bake_rotation=True)
-            return name
-        if kind == "svg":
-            from qgis.core import QgsSvgMarkerSymbolLayer, QgsMarkerSymbol  # pylint: disable=import-outside-toplevel
-            if not background.svgFile():
-                return None
-            svg = QgsSvgMarkerSymbolLayer(background.svgFile(), 10)
-            svg.setFillColor(background.fillColor())
-            svg.setStrokeColor(background.strokeColor())
-            name = self._next_name("marker")
-            self.marker_symbols[name] = SpriteRequest(QgsMarkerSymbol([svg]), bake_rotation=True)
-            return name
+        if kind in ("svg", "marker"):
+            if marker_px is None:
+                marker_px = PropertyExtractor.static_pixels(background.size().width(),
+                                                            background.sizeUnit(), zoom)
+            return self._background_marker(background, marker_px, density)
         fill = background.fillColor()
         stroke = background.strokeColor()
         if stroke_px is None:
@@ -6945,6 +6936,58 @@ class QgisMapLibreStyleExporter:
                 one, two = drawn
         name = self._next_name("frame")
         self.pattern_images[name] = PatternImages(one, two, meta, density)
+        return name
+
+    # An SVG / marker background fitted to its text: (from this many
+    # characters, drawn for that many).
+    MARKER_TEXT_CHARS = ((0, 1.5), (3, 3.5), (5, 6), (8, 10), (13, 18))
+    # Largest px an SVG / marker background is drawn at (then scaled up).
+    MARKER_BACKGROUND_PX = 256.0
+
+    def _background_marker(self, background, size_px: float, density: float = 1) -> Optional[str]:
+        """Sprite of a marker symbol or SVG background drawn at ``size_px``
+        (qgstextrenderer drawBackground: the symbol's size is the shape's, its
+        outline keeps its pen). ``content``: the square of that size around
+        the symbol's point, which icon-text-fit puts on the text's box, with
+        whatever the symbol draws beyond it (half its outline) outside."""
+        from qgis.core import QgsMarkerSymbol, QgsSvgMarkerSymbolLayer  # pylint: disable=import-outside-toplevel
+        from .sprite_generator import _PX_PER_MM, SymbolImage  # pylint: disable=import-outside-toplevel
+        if size_px < 1.0:
+            return None  # as QGIS
+        if _enum_int(background.type(), 0) == 5:
+            symbol = background.markerSymbol()
+            symbol = symbol.clone() if symbol is not None else None
+        else:
+            path = background.svgFile().strip()
+            symbol = None
+            if path:
+                svg = QgsSvgMarkerSymbolLayer(path, 10)
+                svg.setFillColor(background.fillColor())
+                svg.setStrokeColor(background.strokeColor())
+                svg.setStrokeWidth(background.strokeWidth())
+                svg.setStrokeWidthUnit(background.strokeWidthUnit())
+                svg.setStrokeWidthMapUnitScale(background.strokeWidthMapUnitScale())
+                symbol = QgsMarkerSymbol([svg])
+        if symbol is None:
+            return None
+        symbol.setSize(size_px / _PX_PER_MM)
+        symbol.setSizeUnit(Qgis.RenderUnit.Millimeters)
+        images = []
+        for ratio in (1, 2):
+            drawn = SymbolImage(symbol, "label background", scale_factor=ratio).img.convert("RGBA")
+            # The same logical size, a whole number of px, at both ratios.
+            side = [max(math.ceil(size_px), length) if ratio == 1 else 2 * images[0].size[axis]
+                    for axis, length in enumerate(drawn.size)]
+            if ratio == 1:
+                side = [length + length % 2 for length in side]
+            canvas = drawn.crop(((drawn.width - side[0]) // 2, (drawn.height - side[1]) // 2,
+                                 (drawn.width - side[0]) // 2 + side[0], (drawn.height - side[1]) // 2 + side[1]))
+            images.append(canvas)
+        width, height = (length / density for length in images[0].size)
+        half = size_px / density / 2.0
+        content = [round(v, 4) for v in (width / 2 - half, height / 2 - half, width / 2 + half, height / 2 + half)]
+        name = self._next_name("frame")
+        self.pattern_images[name] = PatternImages(images[0], images[1], {"content": content}, density)
         return name
 
     @staticmethod
@@ -7010,9 +7053,12 @@ class QgisMapLibreStyleExporter:
 
     def _frame_variants(self, background, label_settings, base: str, source_layer: str,
                         zoom: Optional[float] = None, stroke_px: Optional[float] = None,
-                        radius_px: Optional[float] = None, density: int = 1):
+                        radius_px: Optional[float] = None, density: int = 1,
+                        marker_px: Optional[float] = None):
         """Frame per distinct data-defined frame fill/border colour."""
         from qgis.core import QgsTextBackgroundSettings  # pylint: disable=import-outside-toplevel
+        if _enum_int(background.type(), 0) == 5:
+            return base  # a marker symbol keeps its own colours
         props = label_settings.dataDefinedProperties()
         keys = {"stroke": QgsPalLayerSettings.Property.ShapeStrokeColor,
                 "fill": QgsPalLayerSettings.Property.ShapeFillColor}
@@ -7045,7 +7091,7 @@ class QgisMapLibreStyleExporter:
                 else:
                     variant.setFillColor(color)
             return self._background_image(variant, stroke_px=stroke_px, zoom=zoom,
-                                          radius_px=radius_px, density=density)
+                                          radius_px=radius_px, density=density, marker_px=marker_px)
         key, cases = self._variant_images(names, combos, make)
         return ["match", key] + cases + [base] if cases else base
 
@@ -7330,8 +7376,11 @@ class QgisMapLibreStyleExporter:
     def _apply_icon_from_background(self, layer_def: dict, background, style_name: str,
                                     label_settings=None):
         """Configure icon layout/paint from a label background shape."""
-        fixed_zoom = self._fixed_frame_zoom(background)
         shape = _enum_int(background.type(), 0)
+        if shape in (4, 5):
+            self._apply_marker_background(layer_def, background, label_settings)
+            return
+        fixed_zoom = self._fixed_frame_zoom(background)
         if _enum_int(background.sizeType(), 0) == 0 and shape in self.FRAME_SHAPES:
             # QGIS bounds the text by the shape, then adds the buffer: the
             # patched MapLibre enlarges the fitted text box (tools/maplibre/patches).
@@ -7359,17 +7408,7 @@ class QgisMapLibreStyleExporter:
         if text_fit_padding:
             layer_def["layout"]["icon-text-fit-padding"] = text_fit_padding
 
-        layer_def["layout"].update({
-            "icon-anchor": IconPropertyExtractor.get_icon_anchor(),
-            "icon-rotate": self._background_rotate(background, layer_def["layout"], layer_def),
-            "icon-padding": IconPropertyExtractor.get_icon_padding(),
-            "icon-rotation-alignment": IconPropertyExtractor.get_icon_rotation_alignment(),
-            "icon-pitch-alignment": IconPropertyExtractor.get_icon_pitch_alignment(),
-            "icon-allow-overlap": IconPropertyExtractor.get_icon_allow_overlap(),
-            "icon-ignore-placement": IconPropertyExtractor.get_icon_ignore_placement(),
-            "icon-keep-upright": IconPropertyExtractor.get_icon_keep_upright(),
-            "icon-offset": IconPropertyExtractor.get_icon_offset(background),
-        })
+        self._background_layout(layer_def, background)
 
         if is_frame:
             layer_def["layout"]["icon-allow-overlap"] = True
@@ -7403,12 +7442,164 @@ class QgisMapLibreStyleExporter:
                     # zoom + 1 but reads the padding at the tile zoom; the
                     # frame is then halved by icon-size: double the padding.
                     layer_def["layout"]["icon-text-fit-padding"] = self._scaled_padding(padding, 2.0)
+        self._background_paint(layer_def, background)
+
+    def _background_layout(self, layer_def: dict, background) -> None:
+        layer_def["layout"].update({
+            "icon-anchor": IconPropertyExtractor.get_icon_anchor(),
+            "icon-rotate": self._background_rotate(background, layer_def["layout"], layer_def),
+            "icon-padding": IconPropertyExtractor.get_icon_padding(),
+            "icon-rotation-alignment": IconPropertyExtractor.get_icon_rotation_alignment(),
+            "icon-pitch-alignment": IconPropertyExtractor.get_icon_pitch_alignment(),
+            "icon-allow-overlap": IconPropertyExtractor.get_icon_allow_overlap(),
+            "icon-ignore-placement": IconPropertyExtractor.get_icon_ignore_placement(),
+            "icon-keep-upright": IconPropertyExtractor.get_icon_keep_upright(),
+            "icon-offset": IconPropertyExtractor.get_icon_offset(background),
+        })
+
+    @staticmethod
+    def _background_paint(layer_def: dict, background) -> None:
         layer_def["paint"].update({
             "icon-opacity": IconPropertyExtractor.get_icon_opacity(background),
             "icon-halo-blur": IconPropertyExtractor.get_icon_halo_blur(),
             "icon-translate": IconPropertyExtractor.get_icon_translate(),
             "icon-translate-anchor": IconPropertyExtractor.get_icon_translate_anchor(),
         })
+
+    def _apply_marker_background(self, layer_def: dict, background, label_settings) -> None:
+        """A label background drawn as a marker symbol or an SVG (a road
+        shield). QGIS reads one size, the width: a fixed one is the symbol's
+        size; as a buffer it is added on every side to the longer side of the
+        text's box, so the symbol is never stretched (the frame shape
+        "square" of the patched MapLibre)."""
+        layout = layer_def["layout"]
+        fitted = _enum_int(background.sizeType(), 0) == 0
+        low = int(math.floor(max(0, layer_def.get("minzoom", 0))))
+        high = int(min(24, math.ceil(layer_def.get("maxzoom", 24))))
+        zooms = list(range(low, max(low + 1, high)))
+        length = PropertyExtractor.length(background.size().width(), background.sizeUnit(), None,
+                                          background.sizeMapUnitScale())
+        images = {}
+
+        def image(drawn_px: float, logical_px: Optional[float] = None):
+            """The symbol drawn at ``drawn_px`` (whole px from 16 up: zooms
+            share images), declared ``logical_px`` wide (None: as drawn)."""
+            drawn = max(1.0, min(self.MARKER_BACKGROUND_PX, drawn_px))
+            if logical_px is not None or fitted:
+                drawn = float(round(drawn)) if drawn >= 16 else round(drawn, 1)
+            density = drawn / logical_px if logical_px else 1
+            if drawn not in images:
+                name = self._background_image(background, marker_px=drawn, density=density)
+                images[drawn] = name if name is None or label_settings is None else self._frame_variants(
+                    background, label_settings, name, layer_def.get("source-layer", ""),
+                    density=density, marker_px=drawn)
+            return images[drawn]
+
+        metadata = layer_def.setdefault("metadata", {})
+        if fitted:
+            icon = self._fit_marker_background(layer_def, label_settings, length, zooms, image)
+        elif ex.is_number(length):
+            icon = image(length) if length >= 1 else None
+        else:
+            # Map units: icon-size follows the map; each zoom's image is
+            # drawn at its middle, so the outline keeps its pen.
+            side = self.FIXED_FRAME_PX
+            icon = self._zoom_step(zooms, [
+                image(PropertyExtractor.static_pixels(background.size().width(), background.sizeUnit(),
+                                                      zoom + 0.5), side) for zoom in zooms])
+            layout["icon-size"] = ex.mul(length, 1.0 / side)
+        if icon is None or None in images.values():
+            for key in ("icon-size", "icon-text-fit", "icon-text-fit-padding"):
+                layout.pop(key, None)
+            layer_def.pop("_q2vt_frame", None)
+            metadata.pop("q2vt:frame-shape", None)
+            self.context.report("Q2VT_UNSUPPORTED_SYMBOL_LAYER",
+                                "Label background shape could not be exported.")
+            return
+        layout["icon-image"] = icon
+        self._background_layout(layer_def, background)
+        layout["icon-allow-overlap"] = True
+        layout["icon-ignore-placement"] = True
+        offset, unit = background.offset(), background.offsetUnit()
+        if not fitted and "icon-size" in layout and (offset.x() or offset.y()):
+            layout["icon-offset"] = TextPropertyExtractor.label_ems(  # (multiplied by icon-size)
+                [PropertyExtractor.length(offset.x(), unit), PropertyExtractor.length(offset.y(), unit)],
+                layout["icon-size"])
+        self._background_paint(layer_def, background)
+
+    def _fit_marker_background(self, layer_def: dict, label_settings, buffer, zooms: list, image):
+        """Fit a marker or SVG background to its text (``buffer``: px or a
+        zoom curve); returns its ``icon-image``. MapLibre scales the image
+        to each label's box, the outline with it: one image per length class
+        of the text (MARKER_TEXT_CHARS), so the scaling is small."""
+        layout = layer_def["layout"]
+        layer_def["metadata"]["q2vt:frame-shape"] = "square"
+        layout["icon-text-fit"] = "both"
+        size = layout.get("text-size", 16)
+        text_curve = ex.is_zoom_curve(size)
+        static = 16.0
+        if label_settings is not None:
+            text_format = label_settings.format()
+            static = PropertyExtractor.static_pixels(text_format.size(), text_format.sizeUnit())
+        char_em, line_em = self._ellipse_text_ems(label_settings, layout)
+        char_em /= self.ELLIPSE_TEXT_CHARS
+        field = layout.get("text-field")
+        # (An HTML label's text is in its sections, a data-defined colour
+        # multiplies the images: one class.)
+        by_length = isinstance(field, list) and field[:1] == ["get"] and not (
+            label_settings is not None and TextPropertyExtractor._active_properties(  # pylint: disable=protected-access
+                label_settings, ("ShapeFillColor", "ShapeStrokeColor")))
+
+        def at(value, zoom, default=0.0):
+            try:
+                return float(ex.evaluate_zoom_curve(value, zoom))
+            except (ex.ExpressionError, TypeError, ValueError):
+                return default
+
+        def fitted_image(zoom):
+            """The image for the zoom's middle, by the text's length."""
+            text_px, around = at(size, zoom + 0.5, static), 2.0 * at(buffer, zoom + 0.5)
+
+            def sized(chars):
+                return image(max(line_em, char_em * chars) * text_px + around)
+            if not by_length:
+                return sized(self.ELLIPSE_TEXT_CHARS)
+            classes = [(low, sized(chars)) for low, chars in self.MARKER_TEXT_CHARS]
+            out = ["step", ["length", ["to-string", field]], classes[0][1]]
+            for (_, previous), (low, name) in zip(classes, classes[1:]):
+                if name != previous:
+                    out += [low, name]
+            return out if len(out) > 3 else out[2]
+        names = [fitted_image(zoom) for zoom in zooms]
+
+        def padding(around: float, bare: bool = False) -> list:
+            # QGIS's text box is centred lower than MapLibre's line box.
+            shift = 0.0
+            if not bare and label_settings is not None:
+                top, _, bottom, _ = self._frame_fit_padding([0.0] * 4, label_settings.format(), layout)
+                shift = (top - bottom) / 2.0
+            return [round(v, 4) for v in (around + shift, around, around - shift, around)]
+        # MapLibre draws an icon of size 1 unfiltered: scaled to the text,
+        # its pixels showed as steps and a thin outline broke into dots.
+        layout["icon-size"] = 0.9999
+        if text_curve:
+            # MapLibre fits it to the text of tile zoom + 1, then icon-size
+            # halves it (_line_label_zoom_split: a style layer per zoom).
+            layer_def["_q2vt_frame"] = dict(zip(zooms, names))
+            layout["icon-size"] = self._text_fit_icon_size()
+            if ex.is_number(buffer):
+                layout["icon-text-fit-padding"] = padding(2.0 * buffer, bare=True)
+            else:
+                curve = ["interpolate", ["exponential", 2], ["zoom"]]
+                for zoom in (0, 24):
+                    curve += [zoom, ["literal", [2.0 * at(buffer, zoom)] * 4]]
+                layout["icon-text-fit-padding"] = curve
+        elif ex.is_number(buffer):
+            layout["icon-text-fit-padding"] = padding(buffer)
+        else:
+            layout["icon-text-fit-padding"] = self._zoom_step(
+                zooms, [padding(at(buffer, zoom + 0.5)) for zoom in zooms], literal=True)
+        return self._zoom_step(zooms, names)
 
     # Buffer frames QGIS fits around the text bounded by their shape
     # (qgstextrenderer drawBackground): square, ellipse, circle.
