@@ -498,8 +498,9 @@ def test_millimetre_hatch_lines_keep_a_small_bleed(plugin, tmp_path):
     assert 0 < rules[0].recipe.param("bleed") < 0.1
 
 
-def _export_zooms(plugin, layer, tmp_path, low, high, extent, fast_markers=False):
-    """Flatten and export ``layer`` for zooms ``low``-``high`` within ``extent``."""
+def _export_zooms(plugin, layer, tmp_path, low, high, extent, fast_markers=False, all_fields=1):
+    """Flatten and export ``layer`` for zooms ``low``-``high`` within ``extent``.
+    ``all_fields`` 0: only the fields the style reads, the tool's default."""
     from q2vt_plugin.src.core.rules_flattener import RulesFlattener
     from q2vt_plugin.src.core.rules_exporter import RulesExporter
     from fidelity.diagnostics import DiagnosticCollector
@@ -509,7 +510,7 @@ def _export_zooms(plugin, layer, tmp_path, low, high, extent, fast_markers=False
                            fast_markers=fast_markers).flatten_all_rules()
     utils = tmp_path / f"utils{low}_{high}"
     utils.mkdir()
-    layers, rules = RulesExporter(rules, extent, low, high, str(utils), 0, QgsProcessingFeedback(),
+    layers, rules = RulesExporter(rules, extent, all_fields, high, str(utils), 0, QgsProcessingFeedback(),
                                   diagnostics=diags).export()
     by_name = {l.name(): l for l in layers}
     return [by_name[rule.output_dataset] for rule in rules], rules, diags
@@ -3608,7 +3609,8 @@ def test_filled_line_keeps_the_symbol_opacity_and_offset(plugin, tmp_path):
 @pytest.mark.parametrize("mode", [None, Qgis.LineClipMode.ClipToIntersection])
 @pytest.mark.parametrize("angle, distance", [("30 + \"id\" * 40", None), (None, "20 + \"id\" * 15"),
                                              ("30 + \"id\" * 40", "20 + \"id\" * 15")])
-def test_hatch_follows_a_data_defined_angle_and_distance(plugin, tmp_path, mode, angle, distance):
+@pytest.mark.parametrize("all_fields", [1, 0])
+def test_hatch_follows_a_data_defined_angle_and_distance(plugin, tmp_path, mode, angle, distance, all_fields):
     """Each feature's own angle and distance (NULL: the static one): every
     polygon was hatched with the static values, unreported."""
     from qgis.core import QgsProperty, QgsSymbolLayer
@@ -3623,7 +3625,7 @@ def test_hatch_follows_a_data_defined_angle_and_distance(plugin, tmp_path, mode,
         if text:
             fill.symbolLayer(0).setDataDefinedProperty(key, QgsProperty.fromExpression(text))
     layer.setRenderer(QgsSingleSymbolRenderer(fill))
-    outputs, _, diags = _export_zooms(plugin, layer, tmp_path, 14, 18, EXTENT)
+    outputs, _, diags = _export_zooms(plugin, layer, tmp_path, 14, 18, EXTENT, all_fields=all_fields)
     assert not diags.by_code("Q2VT_DDP_NO_EMITTER")
     lines = [f.geometry() for out in outputs for f in out.getFeatures()]
     assert lines

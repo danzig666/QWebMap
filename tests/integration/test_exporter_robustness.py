@@ -15,7 +15,7 @@ import warnings
 
 import pytest
 from qgis.core import (QgsCoordinateReferenceSystem, QgsFeature, QgsField, QgsFields, QgsGeometry,
-                       QgsMarkerSymbol, QgsProcessingFeedback, QgsRectangle, QgsRuleBasedRenderer,
+                       QgsMarkerSymbol, QgsProcessingFeedback, QgsProject, QgsRectangle, QgsRuleBasedRenderer,
                        QgsVectorFileWriter, QgsVectorLayer, QgsWkbTypes)
 from qgis.PyQt.QtCore import QVariant
 
@@ -162,6 +162,31 @@ def test_memory_layer_with_repeated_fid_values_still_exports(plugin, tmp_path):
                            fields="&field=fid:integer&field=name:string"))
     layers, _rules = _exporter(tmp_path, [layer], QgsRectangle(-1e3, -1e3, 1e3, 1e3), include_fields=1).export()
     assert [name for name, _x in _rows(layers)] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("key", ["", "'e' || to_string(\"fid\") || $id"])
+@pytest.mark.parametrize("column, values", [
+    ("fid:integer", (7, 7, 7)), ("FID:integer", (7, 7, 7)), ("fid:string", ("x", "y", "z")), ("fid:double", (1.5, 2.5, 2.5)),
+    ("fid:integer", (10, 20, None))])
+def test_a_files_own_fid_column_does_not_empty_the_layer(plugin, tmp_path, column, values, key):
+    """A shapefile with a "fid" column of repeated, text or decimal values:
+    the GeoPackage steps took it for the feature id, refused every feature
+    ("UNIQUE constraint failed") and the layer was missing from the map.
+    The feature key still reads it."""
+    points = _points("EPSG:3857", [([name, value], x, 0) for name, value, x in
+                                   zip("abc", values, (900, -900, 300))], fields=f"&field=name:string&field={column}")
+    options = QgsVectorFileWriter.SaveVectorOptions()
+    options.driverName = "ESRI Shapefile"
+    path = str(tmp_path / "own.shp")
+    QgsVectorFileWriter.writeAsVectorFormatV3(points, path, QgsProject.instance().transformContext(), options)
+    layer = _ruled(QgsVectorLayer(path, "own", "ogr"))
+    exporter = _exporter(tmp_path, [layer], QgsRectangle(-1e3, -1e3, 1e3, 1e3), include_fields=1)
+    if key:
+        exporter.feature_keys = {layer.id(): key}
+    layers, _rules = exporter.export()
+    assert [name for name, _x in _rows(layers)] == ["a", "b", "c"]
+    if key and values[0] == 7:
+        assert sorted(f["q2vt_feature_key"] for out in layers for f in out.getFeatures()) == ["e70", "e71", "e72"]
 
 
 # -- step files ---------------------------------------------------------------

@@ -112,6 +112,56 @@ def test_groups_that_need_the_main_process(plugin, expression, missing, main):
     assert needs_main_process(group, missing) is main
 
 
+def test_added_functions_need_the_main_process(plugin):
+    """A worker does not know a function added to this QGIS: in a recipe's
+    parameter (an arrow's width) it quietly used the static value, and a
+    source's drawing order fell back to the file's."""
+    from q2vt_plugin.src.core import export_cache, export_workers  # pylint: disable=import-error
+    from q2vt_plugin.src.core.fidelity.materialize import Recipe  # pylint: disable=import-error
+    from q2vt_plugin.src.core.rules_exporter import (  # pylint: disable=import-error
+        _RuleGroupSnapshot, _SourceSnapshot)
+    from qgis.core import QgsExpression
+    from qgis.utils import qgsfunction
+
+    @qgsfunction(args="auto", group="x")
+    def q_test_width(value, feature, parent):  # pylint: disable=unused-argument
+        return value
+    try:
+        names = export_cache.custom_functions()
+    finally:
+        QgsExpression.unregisterFunction("q_test_width")
+    assert "q_test_width" in names and not any(name.startswith("q2vt_") for name in names)
+    assert not names & set(QgsExpression.BuiltinFunctions())
+    custom = export_cache.calls_of(names)
+    for width, main in (("q_test_width(\"n\")", True), ("round(\"n\")", False), ("1 +\nq_test_width(1)", True)):
+        group = _RuleGroupSnapshot(
+            output_dataset="l00t00", layer_id="x", rule_type=0, filter_expression="", geometry_target=2,
+            geometry_expression="@geometry", expression_fields=[], description="", include_required_fields_only=0,
+            recipe=Recipe("arrow_polygons", (), (("width", width),)), source_geometry=1, part_fields=[], flat_rules=[])
+        assert export_workers.needs_main_process(group, [], custom) is main
+        source = _SourceSnapshot(layer_id="x", name="x", source_uri="x", provider="ogr", order_by=((width, True, False),))
+        assert export_workers.source_needs_main_process(source, [], custom) is main
+
+
+def test_a_worker_that_starts_too_late_takes_no_part(plugin, tmp_path, monkeypatch):
+    """A worker's "ready" after the deadline was read as the answer of a
+    task (ValueError / KeyError): the whole export failed."""
+    from q2vt_plugin.src.core import export_workers  # pylint: disable=import-error
+    serial, _, _ = _export(tmp_path, "one", monkeypatch, 0)
+    original = export_workers.WorkerPool.submit
+    late = []
+
+    def submit(self, number, message):
+        if not late or message[0] == "groups" and "groups" not in late:
+            late.append(message[0])
+            self.results.put((7, ("ready", "3.x")))  # (no worker 7 takes part)
+        return original(self, number, message)
+    monkeypatch.setattr(export_workers.WorkerPool, "submit", submit)
+    parallel, _, log = _export(tmp_path, "workers", monkeypatch, 2)
+    assert len(late) == 2 and "worker processes export the datasets" in log
+    _same(serial, parallel)
+
+
 def test_worker_messages_unpickle_only_what_the_protocol_sends():
     """The pipe between the export and its workers rebuilds plain values,
     the snapshot classes and Qt / QGIS values; any other class is refused."""

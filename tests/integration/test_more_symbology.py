@@ -33,9 +33,10 @@ def _zoom(extent, size=(300, 300)) -> float:
     return math.log2(ZoomLevels.zoom_to_scale(0) / settings.scale())
 
 
-def _export(layer, tmp_path, low, high):
+def _export(layer, tmp_path, low, high, all_fields=1):
     """Like test_materialize._export, for the zooms around the test scale
-    (point groups are exported per zoom band)."""
+    (point groups are exported per zoom band). ``all_fields`` 0: only the
+    fields the style reads, the default of the tool."""
     from q2vt_plugin.src.core.rules_flattener import RulesFlattener  # pylint: disable=import-error
     from q2vt_plugin.src.core.rules_exporter import RulesExporter  # pylint: disable=import-error
     from fidelity.diagnostics import DiagnosticCollector
@@ -46,12 +47,15 @@ def _export(layer, tmp_path, low, high):
                            extent=EXTENT).flatten_all_rules()
     utils = tmp_path / "utils"
     utils.mkdir()
-    layers, rules = RulesExporter(rules, EXTENT, low, high, str(utils), 0, QgsProcessingFeedback(),
+    layers, rules = RulesExporter(rules, EXTENT, all_fields, high, str(utils), 0, QgsProcessingFeedback(),
                                   diagnostics=diags).export()
     by_name = {l.name(): l for l in layers}
     rendered = []
     for rule in rules:
         out = by_name[rule.output_dataset].clone()  # rules may share a dataset
+        if rule.get_attr("t") == 1:  # labels
+            rendered.append(out)
+            continue
         symbol = rule.rule.symbol().clone()
         if out.geometryType() == Qgis.GeometryType.Line and symbol.type() != Qgis.SymbolType.Line:
             # A polygon outline travels as a line layer inside a fill symbol.
@@ -185,12 +189,12 @@ SQUARES = ["POLYGON((-90 -90, -10 -90, -10 -10, -90 -10, -90 -90))",
            "POLYGON((-30 -30, 50 -30, 50 50, -30 50, -30 -30))"]
 
 
-def _render_compare(layer, tmp_path, zooms=(14, 18)):
+def _render_compare(layer, tmp_path, zooms=(14, 18), all_fields=1):
     """QGIS drawing the layer vs QGIS drawing the exported datasets with
     their converted symbols: ink difference and mean colour difference."""
     import numpy as np
     expected = render([layer], EXTENT)
-    rendered, rules, diags = _export(layer, tmp_path, *zooms)
+    rendered, rules, diags = _export(layer, tmp_path, *zooms, all_fields=all_fields)
     zoom = _zoom(EXTENT)
     shown = sorted(((rule.order, index, out) for index, (out, rule) in enumerate(zip(rendered, rules))
                     if rule.visibility is None or rule.visibility.contains(zoom)),
@@ -720,12 +724,13 @@ def test_trimmed_line_is_drawn_trimmed(plugin, tmp_path):
     assert difference < 0.05
 
 
+@pytest.mark.parametrize("all_fields", [1, 0])
 @pytest.mark.parametrize("unit, expression", [
     (Qgis.RenderUnit.MapUnits, "if(\"id\" = 0, 40, NULL)"),         # NULL: the static trim
     (Qgis.RenderUnit.Percentage, "\"id\" * 20 + 10"),
     (Qgis.RenderUnit.Millimeters, "\"id\" + 1"),
 ])
-def test_data_defined_trims_of_simple_lines_match_qgis(plugin, tmp_path, unit, expression):
+def test_data_defined_trims_of_simple_lines_match_qgis(plugin, tmp_path, unit, expression, all_fields):
     """A data-defined trim: each feature's value in the trim's unit, NULL the
     static one (QgsSimpleLineSymbolLayer::renderPolyline); it was drawn
     untrimmed (idea of QGIS2VectorTiles 4.2)."""
@@ -740,12 +745,13 @@ def test_data_defined_trims_of_simple_lines_match_qgis(plugin, tmp_path, unit, e
     line.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyTrimStart, QgsProperty.fromExpression(expression))
     line.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyTrimEnd, QgsProperty.fromExpression(expression))
     layer.setRenderer(QgsSingleSymbolRenderer(QgsLineSymbol([line])))
-    difference, _, rules, _ = _render_compare(layer, tmp_path)
+    difference, _, rules, _ = _render_compare(layer, tmp_path, all_fields=all_fields)
     assert any(rule.recipe is not None and rule.recipe.kind == "line_trim" for rule in rules)
     assert difference < 0.05
 
 
-def test_a_trim_only_from_the_data_matches_qgis(plugin, tmp_path):
+@pytest.mark.parametrize("all_fields", [1, 0])
+def test_a_trim_only_from_the_data_matches_qgis(plugin, tmp_path, all_fields):
     """Data-defined trims over static ones of 0 (the usual setting): the
     line was not trimmed at all."""
     from qgis.core import QgsLineSymbol, QgsProperty, QgsSimpleLineSymbolLayer, QgsSymbolLayer
@@ -756,16 +762,17 @@ def test_a_trim_only_from_the_data_matches_qgis(plugin, tmp_path):
     line.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyTrimStart,
                                 QgsProperty.fromExpression("30 + \"id\" * 40"))
     layer.setRenderer(QgsSingleSymbolRenderer(QgsLineSymbol([line])))
-    difference, _, rules, _ = _render_compare(layer, tmp_path)
+    difference, _, rules, _ = _render_compare(layer, tmp_path, all_fields=all_fields)
     assert any(rule.recipe is not None and rule.recipe.kind == "line_trim" for rule in rules)
     assert difference < 0.05
 
 
+@pytest.mark.parametrize("all_fields", [1, 0])
 @pytest.mark.parametrize("expression", [
     "array(\"id\" * 20, 10)",                        # an array
     "if(\"id\" = 0, '15,-25', NULL)",               # a text; NULL: the static offset
 ])
-def test_data_defined_map_unit_fill_offsets_match_qgis(plugin, tmp_path, expression):
+def test_data_defined_map_unit_fill_offsets_match_qgis(plugin, tmp_path, expression, all_fields):
     """A data-defined fill offset in map units moves each polygon by its
     own offset; it was moved by the static one (idea of QGIS2VectorTiles 4.2)."""
     from qgis.core import QgsFillSymbol, QgsProperty, QgsSymbolLayer
@@ -776,9 +783,35 @@ def test_data_defined_map_unit_fill_offsets_match_qgis(plugin, tmp_path, express
     symbol.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.Property.PropertyOffset,
                                                  QgsProperty.fromExpression(expression))
     layer.setRenderer(QgsSingleSymbolRenderer(symbol))
-    difference, _, rules, _ = _render_compare(layer, tmp_path)
+    difference, _, rules, _ = _render_compare(layer, tmp_path, all_fields=all_fields)
     assert any(getattr(rule, "shift", None) for rule in rules)
     assert difference < 0.03
+
+
+@pytest.mark.parametrize("generator", [
+    "translate(@geometry, \"id\" * 60, 10)", "translate(@geometry, attribute(@feature, 'id') * 60, 10)"])
+def test_label_generator_reads_a_field_the_tiles_do_not_get(plugin, tmp_path, generator):
+    """With only the required fields exported (the default), a field that the
+    geometry expression alone reads was dropped before it ran: NULL, and the
+    labels disappeared. It is there now, and still not in the tiles."""
+    from qgis.core import (QgsNullSymbolRenderer, QgsPalLayerSettings,
+                           QgsVectorLayerSimpleLabeling)
+    layer = _layer("Point", ["POINT(-90 -90)", "POINT(-90 0)"], str(tmp_path / "generator.gpkg"))
+    layer.setRenderer(QgsNullSymbolRenderer())
+    settings = QgsPalLayerSettings()
+    settings.fieldName, settings.isExpression = "'x'", True
+    settings.geometryGeneratorEnabled = True
+    settings.geometryGenerator = generator
+    settings.geometryGeneratorType = Qgis.GeometryType.Point
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    layer.setLabelsEnabled(True)
+    rendered, _rules, _diags = _export(layer, tmp_path, 14, 18, all_fields=0)
+    for out in rendered:
+        places = sorted((round(f.geometry().boundingBox().xMinimum()), round(f.geometry().boundingBox().yMinimum()))
+                        for f in out.getFeatures())
+        assert places == [(-90, -80), (-30, 10)]
+        assert "id" not in out.fields().names()
+    assert rendered
 
 
 def test_vertex_markers_and_generator_parts_take_their_own_numbers(plugin, tmp_path):
