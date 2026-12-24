@@ -7,12 +7,12 @@ vertex, as in QGIS: stock MapLibre counted the closing segment before it
 """
 
 EDITS = [
-    ("both", """
+    ("worker", """
         const isPolygon = VectorTileFeature.types[feature.type] === "Polygon";
         let len = vertices.length;""", """
         const isPolygon = VectorTileFeature.types[feature.type] === "Polygon" || vertices.length > 3 && vertices[0].equals(vertices[vertices.length - 1]);
         let len = vertices.length;""", 1),
-    ("both", """
+    ("worker", """
             if (prevVertex) this.updateDistance(prevVertex, currentVertex);
             if (currentJoin === "miter") {""", """
             if (prevVertex && i > first) this.updateDistance(prevVertex, currentVertex);

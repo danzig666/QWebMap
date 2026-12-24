@@ -19,11 +19,11 @@ as QGIS draws text backgrounds:
    zoom, MapLibre lays it out at the next) and their own padding, made for
    that fitting; 6.18's division made them up to twice too large.
 
-Symbol layout runs in the worker; both bundles hold its code.
+Symbol layout runs in the worker, which alone holds its code since 6.23.
 """
 
 EDITS = [
-    ("both", """
+    ("worker", """
 function fitIconToText(shapedIcon, shapedText, textFit, padding, iconOffset, fontScale, iconSize = 1) {""", """
 function q2FrameBox(shapedText, layer) {
     const shape = layer && layer.metadata && layer.metadata["q2vt:frame-shape"];
@@ -43,18 +43,18 @@ function q2FrameBox(shapedText, layer) {
     });
 }
 function fitIconToText(shapedIcon, shapedText, textFit, padding, iconOffset, fontScale, iconSize = 1) {""", 1),
-    ("both",
+    ("worker",
      "verticallyShapedIcon = fitIconToText(shapedIcon, shapedTextOrientations.vertical, iconTextFit,",
      "verticallyShapedIcon = fitIconToText(shapedIcon, q2FrameBox(shapedTextOrientations.vertical, bucket.layers[0]), iconTextFit,",
      1),
-    ("both",
+    ("worker",
      "shapedIcon = fitIconToText(shapedIcon, defaultHorizontalShaping, iconTextFit,",
      "shapedIcon = fitIconToText(shapedIcon, q2FrameBox(defaultHorizontalShaping, bucket.layers[0]), iconTextFit,",
      1),
     # 3. Fitted without the layout zoom's icon-size (MapLibre 6.18+ divides by it).
-    ("both", "iconOffset, fontScale, layoutIconSize);", "iconOffset, fontScale);", 2),
+    ("worker", "iconOffset, fontScale, layoutIconSize);", "iconOffset, fontScale);", 2),
     # 2. Each corner's pixel offset turned with the frame.
-    ("both", """
+    ("worker", """
             pixelOffsetTL,
             pixelOffsetBR,
             minFontScaleX: fixedContentWidth * pixelScale / iconWidth,""", """
@@ -67,14 +67,14 @@ function fitIconToText(shapedIcon, shapedText, textFit, padding, iconOffset, fon
                 [pixelOffsetBR.x, pixelOffsetBR.y]
             ].map(([x, y]) => [Math.cos(angle) * x - Math.sin(angle) * y, Math.sin(angle) * x + Math.cos(angle) * y]) : void 0,
             minFontScaleX: fixedContentWidth * pixelScale / iconWidth,""", 1),
-    ("both", """
+    ("worker", """
             const { tl, tr, bl, br, tex, pixelOffsetTL, pixelOffsetBR, minFontScaleX, minFontScaleY, glyphOffset, isSDF, sectionIndex } = quads[i];
             const index = segment.vertexLength;
             const y = glyphOffset[1];
-            addVertex(layoutVertexArray, labelAnchor.x, labelAnchor.y, tl.x, y + tl.y, tex.x, tex.y, sizeVertex, isSDF, pixelOffsetTL.x, pixelOffsetTL.y, minFontScaleX, minFontScaleY, elevation);
-            addVertex(layoutVertexArray, labelAnchor.x, labelAnchor.y, tr.x, y + tr.y, tex.x + tex.w, tex.y, sizeVertex, isSDF, pixelOffsetBR.x, pixelOffsetTL.y, minFontScaleX, minFontScaleY, elevation);
-            addVertex(layoutVertexArray, labelAnchor.x, labelAnchor.y, bl.x, y + bl.y, tex.x, tex.y + tex.h, sizeVertex, isSDF, pixelOffsetTL.x, pixelOffsetBR.y, minFontScaleX, minFontScaleY, elevation);
-            addVertex(layoutVertexArray, labelAnchor.x, labelAnchor.y, br.x, y + br.y, tex.x + tex.w, tex.y + tex.h, sizeVertex, isSDF, pixelOffsetBR.x, pixelOffsetBR.y, minFontScaleX, minFontScaleY, elevation);""", """
+            addVertex$1(layoutVertexArray, labelAnchor.x, labelAnchor.y, tl.x, y + tl.y, tex.x, tex.y, sizeVertex, isSDF, pixelOffsetTL.x, pixelOffsetTL.y, minFontScaleX, minFontScaleY, elevation);
+            addVertex$1(layoutVertexArray, labelAnchor.x, labelAnchor.y, tr.x, y + tr.y, tex.x + tex.w, tex.y, sizeVertex, isSDF, pixelOffsetBR.x, pixelOffsetTL.y, minFontScaleX, minFontScaleY, elevation);
+            addVertex$1(layoutVertexArray, labelAnchor.x, labelAnchor.y, bl.x, y + bl.y, tex.x, tex.y + tex.h, sizeVertex, isSDF, pixelOffsetTL.x, pixelOffsetBR.y, minFontScaleX, minFontScaleY, elevation);
+            addVertex$1(layoutVertexArray, labelAnchor.x, labelAnchor.y, br.x, y + br.y, tex.x + tex.w, tex.y + tex.h, sizeVertex, isSDF, pixelOffsetBR.x, pixelOffsetBR.y, minFontScaleX, minFontScaleY, elevation);""", """
             const { tl, tr, bl, br, tex, pixelOffsetTL, pixelOffsetBR, minFontScaleX, minFontScaleY, glyphOffset, isSDF, sectionIndex, q2px } = quads[i];
             const index = segment.vertexLength;
             const y = glyphOffset[1];
@@ -84,8 +84,8 @@ function fitIconToText(shapedIcon, shapedText, textFit, padding, iconOffset, fon
                 [pixelOffsetTL.x, pixelOffsetBR.y],
                 [pixelOffsetBR.x, pixelOffsetBR.y]
             ];
-            addVertex(layoutVertexArray, labelAnchor.x, labelAnchor.y, tl.x, y + tl.y, tex.x, tex.y, sizeVertex, isSDF, offsets[0][0], offsets[0][1], minFontScaleX, minFontScaleY, elevation);
-            addVertex(layoutVertexArray, labelAnchor.x, labelAnchor.y, tr.x, y + tr.y, tex.x + tex.w, tex.y, sizeVertex, isSDF, offsets[1][0], offsets[1][1], minFontScaleX, minFontScaleY, elevation);
-            addVertex(layoutVertexArray, labelAnchor.x, labelAnchor.y, bl.x, y + bl.y, tex.x, tex.y + tex.h, sizeVertex, isSDF, offsets[2][0], offsets[2][1], minFontScaleX, minFontScaleY, elevation);
-            addVertex(layoutVertexArray, labelAnchor.x, labelAnchor.y, br.x, y + br.y, tex.x + tex.w, tex.y + tex.h, sizeVertex, isSDF, offsets[3][0], offsets[3][1], minFontScaleX, minFontScaleY, elevation);""", 1),
+            addVertex$1(layoutVertexArray, labelAnchor.x, labelAnchor.y, tl.x, y + tl.y, tex.x, tex.y, sizeVertex, isSDF, offsets[0][0], offsets[0][1], minFontScaleX, minFontScaleY, elevation);
+            addVertex$1(layoutVertexArray, labelAnchor.x, labelAnchor.y, tr.x, y + tr.y, tex.x + tex.w, tex.y, sizeVertex, isSDF, offsets[1][0], offsets[1][1], minFontScaleX, minFontScaleY, elevation);
+            addVertex$1(layoutVertexArray, labelAnchor.x, labelAnchor.y, bl.x, y + bl.y, tex.x, tex.y + tex.h, sizeVertex, isSDF, offsets[2][0], offsets[2][1], minFontScaleX, minFontScaleY, elevation);
+            addVertex$1(layoutVertexArray, labelAnchor.x, labelAnchor.y, br.x, y + br.y, tex.x + tex.w, tex.y + tex.h, sizeVertex, isSDF, offsets[3][0], offsets[3][1], minFontScaleX, minFontScaleY, elevation);""", 1),
 ]

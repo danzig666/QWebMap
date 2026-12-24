@@ -14,6 +14,8 @@ QGIS's bilinear resampling).
 """
 
 EDITS = [
-    ("main", "texture.bind(textureFilter, gl.CLAMP_TO_EDGE, gl.LINEAR_MIPMAP_NEAREST);",
-     "texture.bind(textureFilter, gl.CLAMP_TO_EDGE, textureFilter);", 3),
+    ("main", 'texture.bind(textureFilter, "clamp-to-edge", RASTER_MINIFICATION);',
+     'texture.bind(textureFilter, "clamp-to-edge");', 1),
+    ("main", 'fadeTexture.bind(textureFilter, "clamp-to-edge", RASTER_MINIFICATION);',
+     'fadeTexture.bind(textureFilter, "clamp-to-edge");', 1),
 ]
