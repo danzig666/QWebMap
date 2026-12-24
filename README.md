@@ -685,7 +685,9 @@ Technical documentation: [`docs/publishing/`](docs/publishing/), covering
 
 ## What's new
 
-This README describes QWebMap **4.65.3**. Newest first:
+This README describes QWebMap **4.66.0**. Newest first:
+
+**4.66.0** — half-transparent layers keep an even colour where their features overlap, dash patterns and line styles from the data, MapLibre 6.23.1 ([list](releases/RELEASE_NOTES_4.66.0.md)).
 
 **4.65.3** — a review of the whole code: about 55 bugs fixed, in the zoomed-out settings, the Publish window, publishing, labels, symbols, repeated exports and the web viewer ([list](releases/RELEASE_NOTES_4.65.3.md)).
 
