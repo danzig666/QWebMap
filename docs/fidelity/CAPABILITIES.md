@@ -37,7 +37,7 @@ Generated from `src/core/fidelity/capabilities.py` by `tools/generate_capabiliti
 - **fill**: Color, FillColor, Opacity, StrokeColor
 - **font_marker**: Angle, Character, Color, FillColor, Opacity, Size
 - **hash_line**: BlankSegments, ExtraItems, Interval, LineAngle, LineDistance, Opacity, TrimEnd, TrimStart
-- **line**: Color, Offset, Opacity, StrokeColor, StrokeWidth
+- **line**: Color, CustomDash, Offset, Opacity, StrokeColor, StrokeStyle, StrokeWidth
 - **marker**: Angle, Opacity, Size, any other (sprite variants)
 - **marker_line**: BlankSegments, ExtraItems, Interval, Opacity, TrimEnd, TrimStart
 - **pattern**: none

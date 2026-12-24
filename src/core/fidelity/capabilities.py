@@ -19,7 +19,8 @@ from .model import Strategy
 # Data-defined properties with a MapLibre emitter, per symbol-layer family.
 # Names are QgsSymbolLayer.Property member names without the "Property" prefix.
 DDP_EMITTERS: Dict[str, frozenset] = {
-    "line": frozenset({"StrokeColor", "StrokeWidth", "Opacity", "Offset", "Color"}),
+    "line": frozenset({"StrokeColor", "StrokeWidth", "Opacity", "Offset", "Color", "StrokeStyle",
+                       "CustomDash"}),
     "fill": frozenset({"FillColor", "Opacity", "StrokeColor", "Color"}),
     "marker": frozenset({"Size", "Angle", "Opacity", "any other (sprite variants)"}),
     # (QGIS 4 templated lines: trims, blank segments and extra items are

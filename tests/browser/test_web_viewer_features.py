@@ -100,9 +100,9 @@ def test_opacity_is_derived_from_the_original(site, tmp_path):
         {"eval": PRELUDE + """
           const lid = man.layers[0].id;
           const id = c.components.get(man.rules[0].componentIds[0]).styleLayerIds[0];
-          const original = JSON.stringify(m.getPaintProperty(id, 'fill-opacity') ?? null);
+          const original = JSON.stringify(m.getPaintProperty(id, 'fill-layer-opacity') ?? null);
           const seen = [];
-          for (const value of [0.5, 0.3, 0.8, 1]) { s.setIn('opacity', lid, value); seen.push(m.getPaintProperty(id, 'fill-opacity')); }
+          for (const value of [0.5, 0.3, 0.8, 1]) { s.setIn('opacity', lid, value); seen.push(m.getPaintProperty(id, 'fill-layer-opacity')); }
           return { original, seen: seen.map((x) => JSON.stringify(x ?? null)) };"""},
     ], tmp_path)
     r = results[0]

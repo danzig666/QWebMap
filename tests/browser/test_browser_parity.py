@@ -14,11 +14,13 @@ import subprocess
 import pytest
 from qgis.core import (Qgis, QgsCategorizedSymbolRenderer, QgsCoordinateReferenceSystem,
                        QgsCoordinateTransform, QgsFeature, QgsField,
-                       QgsGeometry, QgsMarkerLineSymbolLayer, QgsMarkerSymbol,
-                       QgsProcessingFeedback, QgsProject, QgsRectangle, QgsRendererCategory,
-                       QgsSimpleLineSymbolLayer, QgsSimpleMarkerSymbolLayer,
-                       QgsSingleSymbolRenderer, QgsVectorLayer, QgsFillSymbol,
-                       QgsLineSymbol)
+                       QgsFillSymbol, QgsGeometry, QgsLineSymbol,
+                       QgsMarkerLineSymbolLayer, QgsMarkerSymbol,
+                       QgsProcessingFeedback, QgsProject, QgsProperty,
+                       QgsRectangle, QgsRendererCategory,
+                       QgsSimpleFillSymbolLayer, QgsSimpleLineSymbolLayer,
+                       QgsSimpleMarkerSymbolLayer, QgsSingleSymbolRenderer,
+                       QgsSymbolLayer, QgsVectorLayer)
 from qgis.PyQt.QtCore import QVariant, Qt
 from qgis.PyQt.QtGui import QColor
 
@@ -259,6 +261,114 @@ def test_dash_patterns_follow_qt(tmp_path, cap, pattern):
         qgis, browser = (sum(255 - v for v in Image.open(str(tmp_path / f"v_{n}.png")).convert("L").getdata())
                          for n in ("qgis", "browser"))
         assert browser == pytest.approx(qgis, rel=0.1)
+
+
+def _data_line_layer(tmp_path, rows, polygons=False):
+    """Lines (or boxes) one above the other, a feature per (dash, pen, width)."""
+    from q2vt_fixtures import to_geopackage as save
+    memory = QgsVectorLayer(("Polygon" if polygons else "LineString") + "?crs=EPSG:3857&field=dash:string"
+                            "&field=pen:string&field=wide:double", "styled", "memory")
+    features = []
+    for index, row in enumerate(rows):
+        feature = QgsFeature(memory.fields())
+        feature.setAttributes(list(row))
+        x, y = CENTER[0], CENTER[1] - 90 + index * 60
+        feature.setGeometry(QgsGeometry.fromWkt(
+            f"POLYGON(({x - 130} {y - 20}, {x + 130} {y - 20}, {x + 130} {y + 20}, {x - 130} {y + 20}, "
+            f"{x - 130} {y - 20}))" if polygons else f"LINESTRING({x - 130} {y}, {x + 130} {y + 14})"))
+        features.append(feature)
+    memory.dataProvider().addFeatures(features)
+    return save(memory, str(tmp_path / "styled.gpkg"))
+
+
+def _ink(tmp_path):
+    from PIL import Image
+    return [sum(255 - v for v in Image.open(str(tmp_path / f"v_{n}.png")).convert("L").getdata())
+            for n in ("qgis", "browser")]
+
+
+@pytest.mark.parametrize("cap", ["flat", "round"])
+@pytest.mark.parametrize("case", ["dash", "dash_width", "pen", "pen_over_dash", "map_dash", "constant"])
+def test_dashes_and_pen_styles_from_the_data(tmp_path, case, cap):
+    """Each line its own dash pattern or pen style (every one was drawn with
+    the static ones); "no" draws nothing, no value the layer's own."""
+    P = QgsSymbolLayer.Property
+    # (First without a value: QGIS draws a later one with the pen of the
+    # feature drawn before it.)
+    layer = _data_line_layer(tmp_path, [
+        (None, None, 1.6), ("9;5", "solid", 1.2), ("3;7", "dash dot", 2.0), ("14;4;4;4", "no", 1.2)])
+    line = QgsSimpleLineSymbolLayer(QColor("black"), 1.4)
+    line.setPenCapStyle({"flat": Qt.PenCapStyle.FlatCap, "round": Qt.PenCapStyle.RoundCap}[cap])
+    if case != "pen":
+        line.setUseCustomDashPattern(case not in ("constant", "dash_width"))
+        line.setCustomDashVector([5.0, 3.0])
+    if case == "map_dash":  # the dashes grow with the map, the width does not
+        line.setCustomDashPatternUnit(Qgis.RenderUnit.MapUnits)
+        line.setCustomDashVector([20.0, 12.0])
+    if case.startswith("pen"):
+        line.setDataDefinedProperty(P.PropertyStrokeStyle, QgsProperty.fromField("pen"))
+    elif case == "constant":
+        line.setDataDefinedProperty(P.PropertyStrokeStyle, QgsProperty.fromExpression("'dash'"))
+    else:
+        expression = "dash" if case != "map_dash" else "array_to_string(array_foreach(" \
+            "string_to_array(dash, ';'), to_real(@element) * 3), ';')"
+        line.setDataDefinedProperty(P.PropertyCustomDash, QgsProperty.fromExpression(expression))
+    if case == "dash_width":
+        line.setDataDefinedProperty(P.PropertyStrokeWidth, QgsProperty.fromField("wide"))
+    layer.setRenderer(QgsSingleSymbolRenderer(QgsLineSymbol([line])))
+    difference = _compare(tmp_path, layer, metric="shape")
+    qgis, browser = _ink(tmp_path)
+    # Dashes growing with the map on a line that does not: one array per half
+    # zoom, up to 19 % longer or shorter (as LinePropertyExtractor._dash_step).
+    assert difference < (0.35 if case == "map_dash" else 0.02)
+    assert browser == pytest.approx(qgis, rel=0.03)
+
+
+@pytest.mark.parametrize("static", ["solid", "no"])
+def test_polygon_outline_styles_from_the_data(tmp_path, static):
+    layer = _data_line_layer(tmp_path, [(None, None, 1), (None, "solid", 1), (None, "dash", 1),
+                                        (None, "no", 1)], polygons=True)
+    fill = QgsSimpleFillSymbolLayer(QColor(250, 220, 90))
+    fill.setStrokeWidth(1.2)
+    fill.setStrokeColor(QColor("black"))
+    fill.setStrokeStyle(Qt.PenStyle.SolidLine if static == "solid" else Qt.PenStyle.NoPen)
+    fill.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyStrokeStyle, QgsProperty.fromField("pen"))
+    layer.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol([fill])))
+    difference = _compare(tmp_path, layer, metric="shape")
+    qgis, browser = _ink(tmp_path)
+    assert difference < 0.08
+    assert browser == pytest.approx(qgis, rel=0.05)
+
+
+@pytest.mark.parametrize("kind", ["line", "polygon"])
+def test_layer_opacity_is_even_where_features_overlap(tmp_path, kind):
+    """A half-transparent layer is one image in QGIS: crossing lines and
+    overlapping polygons were darker where they met."""
+    from PIL import Image
+    from q2vt_fixtures import to_geopackage as save
+    memory = QgsVectorLayer(("Polygon" if kind == "polygon" else "LineString") + "?crs=EPSG:3857",
+                            "crossing", "memory")
+    x, y = CENTER
+    for wkt in ((f"LINESTRING({x - 100} {y - 60}, {x + 100} {y + 60})", f"LINESTRING({x - 100} {y + 60}, {x + 100} {y - 60})")
+                if kind == "line" else
+                (f"POLYGON(({x - 100} {y - 60}, {x + 30} {y - 60}, {x + 30} {y + 60}, {x - 100} {y + 60}, {x - 100} {y - 60}))",
+                 f"POLYGON(({x - 40} {y - 40}, {x + 110} {y - 40}, {x + 110} {y + 80}, {x - 40} {y + 80}, {x - 40} {y - 40}))")):
+        feature = QgsFeature()
+        feature.setGeometry(QgsGeometry.fromWkt(wkt))
+        memory.dataProvider().addFeature(feature)
+    layer = save(memory, str(tmp_path / "crossing.gpkg"))
+    if kind == "line":
+        symbol = QgsLineSymbol([QgsSimpleLineSymbolLayer(QColor("black"), 6.0)])
+    else:
+        fill = QgsSimpleFillSymbolLayer(QColor("black"))
+        fill.setStrokeStyle(Qt.PenStyle.NoPen)
+        symbol = QgsFillSymbol([fill])
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    layer.setOpacity(0.5)
+    _compare(tmp_path, layer, metric="shape")
+    darkest = [min(Image.open(str(tmp_path / f"v_{n}.png")).convert("L").getdata())
+               for n in ("qgis", "browser")]
+    assert darkest[1] == pytest.approx(darkest[0], abs=4)
 
 
 @pytest.mark.parametrize("placement,gallery_cell", [

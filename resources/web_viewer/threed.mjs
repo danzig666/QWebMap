@@ -23,7 +23,7 @@ export function heightExpression(field) {
 // colour's alpha and fill patterns: those would become opaque blocks).
 function solidFill(paint) {
   if (paint["fill-pattern"] !== undefined) return false;
-  if (paint["fill-opacity"] === 0) return false;
+  if (paint["fill-opacity"] === 0 || paint["fill-layer-opacity"] === 0) return false;
   const color = paint["fill-color"];
   if (typeof color !== "string") return true;  // an expression: per feature
   const text = color.replace(/\s+/g, "").toLowerCase();
