@@ -18,8 +18,8 @@ The fork had no changes relative to the upstream baseline, so no reconciliation 
 | GDAL | 3.8.4 (MVT + MBTiles drivers) |
 | Pillow / NumPy / SciPy | 10.2.0 / 1.26.4 / 1.11.4 |
 | Browser | Chromium build 1194 (Playwright 1.56.1), SwiftShader WebGL, device-pixel ratio 1 |
-| MapLibre GL JS | 6.22.0 — built by `tools/maplibre/build.py` from MapLibre's readable ES module build with the QWebMap patches, minified (`resources/ml_viewer/maplibre-gl.mjs`, `maplibre-gl-worker.mjs`); 6.14.0 before plugin 4.63.0, 6.11.2 (with `maplibre-gl-shared.mjs`) before, 5.11.0 (`maplibre-gl.js`) before plugin 4.1.6 |
-| Style validator | `@maplibre/maplibre-gl-style-spec` 27.2.0 (the dependency of maplibre-gl 6.22.0; 26.4.4 with 6.11.2 and 6.14.0; was 24.3.1 with 5.11.0 before plugin 4.1.6) |
+| MapLibre GL JS | 6.23.1 — built by `tools/maplibre/build.py` from MapLibre's readable ES module build with the QWebMap patches, minified (`resources/ml_viewer/maplibre-gl.mjs`, `maplibre-gl-worker.mjs`); 6.22.0 before plugin 4.66.0, 6.14.0 before 4.63.0, 6.11.2 (with `maplibre-gl-shared.mjs`) before, 5.11.0 (`maplibre-gl.js`) before plugin 4.1.6 |
+| Style validator | `@maplibre/maplibre-gl-style-spec` 27.7.0 (the dependency of maplibre-gl 6.23.1; 27.2.0 with 6.22.0; 26.4.4 with 6.11.2 and 6.14.0; was 24.3.1 with 5.11.0 before plugin 4.1.6) |
 | Node | 22.22.2 |
 | Fonts | System DejaVu/Free fonts (fontconfig); the default QGIS label font resolves to *DejaVu Sans Book* |
 

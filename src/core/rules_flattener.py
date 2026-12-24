@@ -1992,7 +1992,7 @@ class RulesFlattener:
             rule_clone.shift = shift
             fill_layer.setOffset(QPointF())
             fill_layer.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyOffset, QgsProperty())
-        if fill_layer.strokeStyle() != Qt.PenStyle.NoPen:
+        if self.has_outline(fill_layer):
             outline_rule = rule_clone.derive()
             outline_rule.set_attr("c", 1)
             outline_rule.fill_outline = True
@@ -2010,9 +2010,18 @@ class RulesFlattener:
                 outline_rule.rule.setSymbol(outline_symbol)
                 rules.append(outline_rule)
                 fill_layer.setStrokeStyle(Qt.PenStyle.NoPen)
+                fill_layer.setDataDefinedProperty(QgsSymbolLayer.Property.PropertyStrokeStyle,
+                                                  QgsProperty())
         if fill_layer.brushStyle() != Qt.BrushStyle.NoBrush and not self._transparent_fill(fill_layer):
             rules.append(rule_clone)
         return rules
+
+    @staticmethod
+    def has_outline(fill_layer) -> bool:
+        """The simple fill strokes its outline: a pen style, or one from the
+        data (which QGIS uses over "No pen" too)."""
+        return fill_layer.strokeStyle() != Qt.PenStyle.NoPen or \
+            fill_layer.dataDefinedProperties().isActive(QgsSymbolLayer.Property.PropertyStrokeStyle)
 
     @staticmethod
     def _transparent_fill(fill_layer) -> bool:

@@ -15,6 +15,12 @@ const OPACITY = {
   "fill-extrusion": ["fill-extrusion-opacity"],
   raster: ["raster-opacity"],
 };
+// An opacity applied once to the style layer's whole image: overlapping
+// features keep one even colour, as in QGIS. Each such style layer is an
+// image of the whole view, so a layer drawing more than this many at one
+// zoom (a hundred categories) is made transparent feature by feature.
+const WHOLE_OPACITY = { fill: ["fill-layer-opacity"], line: ["line-layer-opacity"] };
+const MAX_WHOLE_OPACITY = 24;
 const RUNTIME_SUFFIXES = ["_q2vt_overlap"];
 export const LOADER_PREFIX = "q2vt_visible_loader_";
 
@@ -100,6 +106,7 @@ export class StyleControl {
     this.components = new Map(manifest.components.map((c) => [c.id, c]));
     this.owner = new Map(); // style layer id -> component
     this.originals = new Map(); // style layer id -> {filter, paint: {prop: value}}
+    const whole = new Map(); // layer id -> its opacity applies to whole style layers
     for (const component of manifest.components) {
       for (const id of component.styleLayerIds) {
         for (const styleId of [id, ...RUNTIME_SUFFIXES.map((s) => id + s)]) {
@@ -107,7 +114,11 @@ export class StyleControl {
           if (!def || def.type === "custom") continue;
           this.owner.set(styleId, component);
           const paint = {};
-          for (const prop of OPACITY[def.type] || []) paint[prop] = map.getPaintProperty(styleId, prop);
+          if (WHOLE_OPACITY[def.type] && !whole.has(component.layerId)) {
+            whole.set(component.layerId, this.compositedAtOnce(component.layerId) <= MAX_WHOLE_OPACITY);
+          }
+          const props = whole.get(component.layerId) ? { ...OPACITY, ...WHOLE_OPACITY } : OPACITY;
+          for (const prop of props[def.type] || []) paint[prop] = map.getPaintProperty(styleId, prop);
           // An animated marker's frames: the Animator owns their icon-opacity.
           if (def.metadata && def.metadata["q2vt:frame"]) delete paint["icon-opacity"];
           // The zooms it draws its data in (q2vt:zooms: before its range was
@@ -118,6 +129,22 @@ export class StyleControl {
       }
     }
     this.applied = new Map(); // style layer id -> {visible, filterKey, opacity}
+  }
+
+  // The most fill and line style layers a layer draws at one zoom.
+  compositedAtOnce(layerId) {
+    const counts = new Array(25).fill(0);
+    for (const component of this.manifest.components) {
+      if (component.layerId !== layerId) continue;
+      for (const id of component.styleLayerIds) {
+        const def = this.map.getLayer(id);
+        if (!def || !WHOLE_OPACITY[def.type]) continue;
+        for (let z = 0; z < counts.length; z++) {
+          if ((def.minzoom ?? 0) < z + 1 && z < (def.maxzoom ?? 25)) counts[z]++;
+        }
+      }
+    }
+    return Math.max(...counts);
   }
 
   groupEnabled(groupId, state) {

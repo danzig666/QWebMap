@@ -916,6 +916,8 @@ class QGIS2VectorTiles:
             layer_opacities={rule.rule.description(): rule.layer.opacity() for rule in rules or []
                              if rule.layer is not None and rule.get_attr("t") == 0
                              and rule.layer.opacity() < 1.0},
+            opacity_owners={rule.rule.description(): rule.layer.id() for rule in rules or []
+                            if rule.layer is not None and rule.layer.opacity() < 1.0},
             # QGIS layer blending modes (features, not labels, as QGIS blends them).
             layer_blends={rule.rule.description(): blend for rule in rules or []
                           if rule.layer is not None and rule.get_attr("t") == 0

@@ -1224,9 +1224,30 @@ def test_layer_opacity_fades_the_symbols_not_the_labels(export, tmp_path):
     lines = [l for l in style["layers"] if l["type"] == "line"]
     labels = [l for l in style["layers"] if "text-field" in l.get("layout", {})]
     assert fills and lines and labels
-    assert all(l["paint"]["fill-opacity"] == pytest.approx(0.5) for l in fills)
-    assert all(l["paint"]["line-opacity"] == pytest.approx(0.5) for l in lines)
+    # Once for each style layer's whole image: no darker where features overlap.
+    assert all(l["paint"]["fill-layer-opacity"] == 0.5 and l["paint"].get("fill-opacity", 1) == 1 for l in fills)
+    assert all(l["paint"]["line-layer-opacity"] == 0.5 and l["paint"].get("line-opacity", 1) == 1 for l in lines)
     assert all(l.get("paint", {}).get("text-opacity", 1) == 1 for l in labels)
+
+
+def test_a_layer_of_many_style_layers_is_made_transparent_feature_by_feature():
+    """Each whole-layer opacity is an image of the map view per frame: at most
+    MAX_WHOLE_OPACITY of them at a zoom, the largest QGIS layers give way."""
+    from q2vt_plugin.src.core.maplibre_converter import QgisMapLibreStyleExporter as Exporter  # pylint: disable=import-error
+    converter = Exporter.__new__(Exporter)
+    limit = Exporter.MAX_WHOLE_OPACITY
+
+    def layers(name, count, low=0, high=24):
+        return [{"id": f"{name}{i}", "type": "fill", "source-layer": f"{name}{i}", "minzoom": low, "maxzoom": high,
+                 "paint": {"fill-opacity": 0.8}} for i in range(count)]
+    few, many, apart = layers("few", 3), layers("many", limit), layers("apart", limit - 3, 24, 25)
+    few_zooms = [dict(l, maxzoom=24) for l in few]
+    converter.style = {"layers": few_zooms + many + apart}
+    for group, owner in ((few_zooms, "a"), (many, "b"), (apart, "c")):
+        converter._apply_layer_opacity(group, 0.5, owner)
+    converter._limit_whole_layer_opacity()
+    assert all(l["paint"] == {"fill-opacity": 0.8, "fill-layer-opacity": 0.5} for l in few_zooms + apart)
+    assert all(l["paint"] == {"fill-opacity": pytest.approx(0.4)} for l in many)
 
 
 def test_source_without_prj_uses_the_project_crs(export, tmp_path):

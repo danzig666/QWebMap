@@ -1257,7 +1257,8 @@ class SymbolMaterializer:
                          "offset, not the data-defined ones.", flat_rule)
         if not mixed and offset + width / 2.0 <= 0:
             return []  # the whole stroke lies outside the polygon
-        solid = layer.penStyle() == Qt.PenStyle.SolidLine and not layer.useCustomDashPattern()
+        solid = layer.penStyle() == Qt.PenStyle.SolidLine and not layer.useCustomDashPattern() and \
+            not props.isActive(P.PropertyStrokeStyle) and not props.isActive(P.PropertyCustomDash)
         effect = layer.paintEffect()
         native_only = not solid or (effect is not None and effect.enabled())
         crs = self.project_crs or crs_ref(flat_rule.layer.crs())
@@ -1954,7 +1955,7 @@ class SymbolMaterializer:
             return None
         props = layer.dataDefinedProperties()
         P = QgsSymbolLayer.Property
-        if any(props.isActive(k) for k in (P.PropertyCustomDash, P.PropertyOffset,
+        if any(props.isActive(k) for k in (P.PropertyCustomDash, P.PropertyStrokeStyle, P.PropertyOffset,
                                            P.PropertyDashPatternOffset,
                                            P.PropertyTrimStart, P.PropertyTrimEnd)):
             return None
@@ -2013,7 +2014,7 @@ class SymbolMaterializer:
             return None
         props = layer.dataDefinedProperties()
         P = QgsSymbolLayer.Property
-        if any(props.isActive(k) for k in (P.PropertyCustomDash, P.PropertyOffset,
+        if any(props.isActive(k) for k in (P.PropertyCustomDash, P.PropertyStrokeStyle, P.PropertyOffset,
                                            P.PropertyDashPatternOffset,
                                            P.PropertyTrimStart, P.PropertyTrimEnd)):
             return None

@@ -4,8 +4,9 @@ pattern, which threw and stopped the whole map from drawing (a dash array
 per zoom of a few layers fills it within a session).
 
 Rows keep their place when the atlas grows (the shaders divide by the
-current height). Starting over may drop the pattern looked up just before,
-so the draw looks up the "from" side again after the "to" side.
+current height; MapLibre makes the texture anew when its size changes).
+Starting over may drop the pattern looked up just before, so the draw looks
+up the "from" side again after the "to" side.
 """
 
 EDITS = [
@@ -28,7 +29,6 @@ EDITS = [
             this.nextRow = 0;
             for (const key in this.dashEntry) delete this.dashEntry[key];
         }
-        this.q2resize = true;
         this.dirty = true;
     }
     addDash(dasharray, round) {
@@ -39,27 +39,6 @@ EDITS = [
             warnOnce("LineAtlas out of space");
             return null;
         }""", 1),
-    # A larger atlas is a new texture.
-    ("main", """
-    bind(context) {
-        const gl = context.gl;
-        if (!this.texture) {
-            this.texture = gl.createTexture();
-            gl.bindTexture(gl.TEXTURE_2D, this.texture);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);""", """
-    bind(context) {
-        const gl = context.gl;
-        if (this.q2resize && this.texture) {
-            gl.deleteTexture(this.texture);
-            this.texture = null;
-        }
-        this.q2resize = false;
-        if (!this.texture) {
-            this.texture = gl.createTexture();
-            gl.bindTexture(gl.TEXTURE_2D, this.texture);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);""", 1),
     ("main", """
             const dashTo = painter.lineAtlas.getDash(constantDasharray.to, round);
             const dashFrom = painter.lineAtlas.getDash(constantDasharray.from, round);""", """

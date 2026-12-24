@@ -29,7 +29,7 @@ def test_an_opaque_outline_covers_the_fill_edge(covered):
 
 
 @pytest.mark.parametrize("change", [
-    {"line-width": 0.5}, {"line-color": "rgba(0, 0, 0, 0.5)"}, {"line-opacity": 0.8},
+    {"line-width": 0.5}, {"line-color": "rgba(0, 0, 0, 0.5)"}, {"line-opacity": 0.8}, {"line-layer-opacity": 0.8},
     {"line-dasharray": [2, 2]}, {"line-offset": 1}, {"line-width": ["interpolate", ["linear"], ["zoom"], 5, 1, 12, 3]},
     {"line-color": ["get", "c"]}, {"line-blur": 1}])
 def test_an_outline_that_does_not_cover_it_keeps_the_smoothing(covered, change):

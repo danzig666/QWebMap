@@ -43,8 +43,9 @@ EDITS = [
             polygon = [ring];
         } else if (polygon) polygon.push(ring);
     }""", 1),
-    # Vector tile features (@mapbox/vector-tile toGeoJSON).
-    ("both", """
+    # Vector tile features (@mapbox/vector-tile toGeoJSON); the worker's build
+    # names the area function signedArea$1.
+    ("main", """
     let polygon, ccw;
     for (let i = 0; i < len; i++) {
         const area = signedArea(rings[i]);
@@ -61,5 +62,23 @@ EDITS = [
     }
     for (let i = 0; i < len; i++) {
         const area = signedArea(rings[i]);
+        if (area === 0) continue;""", 1),
+    ("worker", """
+    let polygon, ccw;
+    for (let i = 0; i < len; i++) {
+        const area = signedArea$1(rings[i]);
+        if (area === 0) continue;
+        if (ccw === void 0) ccw = area < 0;""", """
+    let polygon, ccw;
+    let largest = 0;
+    for (let i = 0; i < len; i++) {
+        const area = signedArea$1(rings[i]);
+        if (Math.abs(area) > largest) {
+            largest = Math.abs(area);
+            ccw = area < 0;
+        }
+    }
+    for (let i = 0; i < len; i++) {
+        const area = signedArea$1(rings[i]);
         if (area === 0) continue;""", 1),
 ]

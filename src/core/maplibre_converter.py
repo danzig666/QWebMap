@@ -2418,6 +2418,7 @@ class QgisMapLibreStyleExporter:
         feature_filters: Optional[Dict[str, list]] = None,
         label_windows: Optional[set] = None,
         layer_opacities: Optional[Dict[str, float]] = None,
+        opacity_owners: Optional[Dict[str, str]] = None,
         layer_blends: Optional[Dict[str, str]] = None,
         disjoint_bands: Optional[set] = None,
         view_max_zoom: Optional[int] = None,
@@ -2488,6 +2489,7 @@ class QgisMapLibreStyleExporter:
         self.label_windows = label_windows or set()
         # Style name -> the QGIS layer's opacity (Layer Rendering), below 1.
         self.layer_opacities = layer_opacities or {}
+        self.opacity_owners = opacity_owners or {}  # style name -> QGIS layer id
         # {style name: MapLibre blend} of layers with a QGIS blending mode.
         self.layer_blends = layer_blends or {}
         # Style names of gradient / shapeburst bands that do not overlap
@@ -2624,6 +2626,7 @@ class QgisMapLibreStyleExporter:
             for style in labeling.styles():
                 self._convert_labeling_style(style)
 
+        self._limit_whole_layer_opacity()
         fidelity_zoom.note_tile_zooms(self.style, self.layer_zooms, self.source_name)
         self.style["layers"] = layer_merge.join_zoom_split_layers(self.style["layers"])
         self._add_label_obstacles()
@@ -2675,7 +2678,8 @@ class QgisMapLibreStyleExporter:
         finally:
             opacity = self.layer_opacities.get(style.styleName())
             if opacity is not None:
-                self._apply_layer_opacity(self.style["layers"][first:], opacity)
+                self._apply_layer_opacity(self.style["layers"][first:], opacity,
+                                          self.opacity_owners.get(style.styleName(), ""))
             blend = self.layer_blends.get(style.styleName())
             if blend:
                 from .fidelity.blend import apply_blend  # pylint: disable=import-outside-toplevel
@@ -2691,20 +2695,62 @@ class QgisMapLibreStyleExporter:
                       "symbol": ("icon-opacity", "text-opacity"),
                       "fill-extrusion": ("fill-extrusion-opacity",), "heatmap": ("heatmap-opacity",)}
 
-    def _apply_layer_opacity(self, layer_defs, opacity: float) -> None:
+    # Paint property of an opacity applied once to a style layer's image.
+    _WHOLE_OPACITY = {"fill": "fill-layer-opacity", "line": "line-layer-opacity"}
+    # Style layers drawn that way at one zoom, at most: each is an image of
+    # the whole map view, drawn and composited every frame.
+    MAX_WHOLE_OPACITY = 24
+
+    def _apply_layer_opacity(self, layer_defs, opacity: float, owner: str = "") -> None:
         """QGIS draws a layer with an opacity below 1 as one image and blends
-        it once; the browser can only make each of its style layers that
-        transparent (where they overlap, the result is a little darker)."""
+        it once. The browser does so for each fill or line style layer (its
+        overlapping features show one even colour); markers, labels and
+        circles are made that transparent one by one, and where two style
+        layers overlap (a fill and its outline) the result is a little darker."""
         for layer_def in layer_defs:
             if layer_def.get("metadata", {}).get("q2vt:layer-opacity"):
                 continue  # a feature-order copy of layers already done
             paint = layer_def.setdefault("paint", {})
-            for prop in self._OPACITY_PAINT.get(layer_def.get("type"), ()):
-                paint[prop] = ex.mul(paint.get(prop, 1), float(opacity))
+            whole = self._WHOLE_OPACITY.get(layer_def.get("type")) \
+                if getattr(self, "viewer", 0) == 0 else None  # (OpenLayers does not know it)
+            if whole:
+                paint[whole] = float(opacity)
+                self.__dict__.setdefault("_whole_opacity", []).append((layer_def, owner))
+            else:
+                self._multiply_opacity(layer_def, float(opacity))
             frame = layer_def.get("metadata", {}).get("q2vt:frame")
             if frame:  # the viewer animates icon-opacity from this value
                 frame["opacity"] = ex.mul(frame.get("opacity", 1), float(opacity))
             layer_def.setdefault("metadata", {})["q2vt:layer-opacity"] = float(opacity)
+
+    def _multiply_opacity(self, layer_def: dict, opacity: float) -> None:
+        paint = layer_def["paint"]
+        for prop in self._OPACITY_PAINT.get(layer_def.get("type"), ()):
+            paint[prop] = ex.mul(paint.get(prop, 1), opacity)
+
+    def _limit_whole_layer_opacity(self) -> None:
+        """At most ``MAX_WHOLE_OPACITY`` style layers composited as a whole at
+        any zoom: beyond it the QGIS layers with the most of them (a layer
+        with a hundred categories) are made transparent feature by feature."""
+        owners: Dict[str, List[dict]] = {}
+        known = {id(layer_def): owner for layer_def, owner in self.__dict__.get("_whole_opacity", [])}
+        for layer_def in self.style["layers"]:
+            whole = self._WHOLE_OPACITY.get(layer_def.get("type"))
+            if whole and whole in layer_def.get("paint", {}):
+                # (a feature-order copy is not known by itself: its source layer's)
+                owner = known.get(id(layer_def)) or layer_def.get("source-layer") or ""
+                owners.setdefault(owner, []).append(layer_def)
+
+        def drawn(layer_defs):
+            return [sum((l.get("minzoom") or 0) < zoom + 1 and zoom < (l.get("maxzoom") or 25)
+                        for l in layer_defs) for zoom in range(25)]
+        counts = {owner: drawn(layer_defs) for owner, layer_defs in owners.items()}
+        while counts and max(map(sum, zip(*counts.values()))) > self.MAX_WHOLE_OPACITY:
+            largest = max(counts, key=lambda owner: (max(counts[owner]), owner))
+            for layer_def in owners[largest]:
+                opacity = layer_def["paint"].pop(self._WHOLE_OPACITY[layer_def["type"]])
+                self._multiply_opacity(layer_def, opacity)
+            del counts[largest]
 
     def _convert_style_layers(self, style, bounds, first: int) -> None:
         if style.styleName() in self.heatmaps:
@@ -5876,6 +5922,148 @@ class QgisMapLibreStyleExporter:
             and not symbol_layer.useCustomDashPattern() \
             and not props.property(QgsSymbolLayer.Property.PropertyStrokeWidth).isActive()
 
+    # Qt pen styles by QGIS's names (QgsSymbolLayerUtils::decodePenStyle:
+    # any other text is a solid line).
+    _PEN_STYLES = {"no": 0, "solid": 1, "dash": 2, "dot": 3, "dash dot": 4, "dash dot dot": 5}
+
+    def _dash_property(self, symbol_layer, key):
+        """A data-defined pen style or dash pattern: its text (the same for
+        every feature), the generated field that carries it, or None."""
+        prop = symbol_layer.dataDefinedProperties().property(key)
+        if not prop or not prop.isActive():
+            return None, None
+        value = PropertyExtractor.get_value_or_expression("", prop, "string")
+        if isinstance(value, str):
+            return value or None, None
+        fields = sorted(c for c in QgsExpression(prop.asExpression()).referencedColumns()
+                        if c.startswith(f"{_FIELD_PREFIX}_"))
+        return None, fields[0] if fields else None
+
+    @classmethod
+    def _styled_line(cls, symbol_layer, dash: Optional[str], style: Optional[str]):
+        """``symbol_layer`` with a data-defined dash pattern ("5;2") and pen
+        style as QGIS applies them (applyDataDefinedSymbology): the pattern
+        first, whether or not a custom one is switched on, then the style,
+        which replaces it. None keeps the layer's own."""
+        line = symbol_layer.clone()
+        if dash is not None:
+            vector = []
+            for part in str(dash).split(";"):
+                try:
+                    value = float(part)
+                except ValueError:
+                    value = 0.0  # (QString::toDouble)
+                vector.append(max(0.0, value) if math.isfinite(value) else 0.0)
+            line.setUseCustomDashPattern(any(vector))
+            if any(vector):
+                line.setCustomDashVector(vector)
+                line.setPenStyle(Qt.PenStyle.SolidLine)  # (dashes draw whatever the pen style)
+        if style is not None:
+            line.setUseCustomDashPattern(False)
+            line.setPenStyle(getattr(Qt.PenStyle, ("NoPen", "SolidLine", "DashLine", "DotLine",
+                                                   "DashDotLine", "DashDotDotLine")
+                                     [cls._PEN_STYLES.get(str(style), 1)]))
+        return line
+
+    # Dash arrays of one style layer (values times zoom steps) at most.
+    MAX_DASH_ARRAYS = 2000
+    _SOLID_DASHES = [1.0, 0.0]  # a feature without dashes in a dashed layer
+
+    def _dashes_by_feature(self, symbol_layer, width_px, dash_field: Optional[str],
+                           style_field: Optional[str], source_layer: str,
+                           min_zoom: float, max_zoom: float):
+        """``(line-dasharray, filter)`` of a line whose dash pattern or pen
+        style comes from the data: an array per value (per zoom step too,
+        when the dashes and the width scale differently), and a filter that
+        leaves out the features with the pen style "no"."""
+        def dashes(line, width=width_px):
+            return LinePropertyExtractor.get_line_dasharray(line, width, min_zoom, max_zoom)
+        no_pen = _enum_int(symbol_layer.penStyle()) == 0 and not symbol_layer.useCustomDashPattern()
+        static = None if no_pen else dashes(symbol_layer)
+        unlisted = static, (["==", 1, 0] if no_pen else None)
+        props = symbol_layer.dataDefinedProperties()
+        width_prop = props.property(QgsSymbolLayer.Property.PropertyStrokeWidth)
+        width_field = None
+        if width_prop and width_prop.isActive() and not ex.is_number(
+                PropertyExtractor.get_value_or_expression(symbol_layer.width(), width_prop, "number")):
+            # Custom dashes keep their length whatever the width.
+            width_field = next(iter(sorted(
+                c for c in QgsExpression(width_prop.asExpression()).referencedColumns()
+                if c.startswith(f"{_FIELD_PREFIX}_"))), None)
+        fields = [f for f in (dash_field, style_field, width_field) if f]
+        # (The OpenLayers viewer reads no attribute for dashes.)
+        combos = self._distinct_values(source_layer, fields) \
+            if getattr(self, "viewer", 0) == 0 else None
+        if combos is None and width_field:  # too many widths: the static one's dashes
+            fields.remove(width_field)
+            width_field = None
+            combos = self._distinct_values(source_layer, fields) \
+                if getattr(self, "viewer", 0) == 0 else None
+        if combos is None:
+            self.context.report(
+                "Q2VT_PATTERN_APPROXIMATE",
+                "Data-defined dashes or pen style of a line have too many different values: the "
+                "static ones are drawn.", strategy=Strategy.APPROXIMATE.value)
+            return unlisted
+
+        arrays, hidden = {}, []
+        for combo in combos:
+            row = dict(zip(fields, combo))
+            style = row.get(style_field) if style_field else None
+            line = self._styled_line(symbol_layer, row.get(dash_field) if dash_field else None, style)
+            if _enum_int(line.penStyle()) == 0 and not line.useCustomDashPattern():
+                hidden.append(combo)
+                continue
+            width = width_px
+            if width_field and row.get(width_field) is not None:
+                width = hairline(PropertyExtractor.length(
+                    max(0.0, float(row[width_field])), symbol_layer.widthUnit(),
+                    map_unit_scale=symbol_layer.widthMapUnitScale()))
+            arrays[combo] = dashes(line, width) or self._SOLID_DASHES
+
+        shown = None
+        if hidden or no_pen:
+            key, cases = self._variant_images(fields, combos, lambda combo: combo not in hidden)
+            nothing = tuple(None for _ in fields)
+            shown = ["match", key, *cases, nothing not in hidden and not no_pen] if cases \
+                else unlisted[1]
+        default = static or self._SOLID_DASHES
+        if all(array == self._SOLID_DASHES for array in arrays.values()):
+            return None, shown
+        if all(array == next(iter(arrays.values())) for array in arrays.values()):
+            return next(iter(arrays.values())), shown
+
+        def at(array, zoom):
+            """The array at a zoom (a plain one, or a zoom step of literals)."""
+            if ex.is_number(array[0]):
+                return array
+            current = array[2][1]
+            for start, item in zip(array[3::2], array[4::2]):
+                if start <= zoom:
+                    current = item[1]
+            return current
+        stops = sorted({z for array in [default, *arrays.values()] if not ex.is_number(array[0])
+                        for z in array[3::2]})
+        if (len(stops) + 1) * len(arrays) > self.MAX_DASH_ARRAYS:
+            self.context.report(
+                "Q2VT_PATTERN_APPROXIMATE",
+                "Data-defined dashes of a line have too many different values: the static ones "
+                "are drawn.", strategy=Strategy.APPROXIMATE.value)
+            return static, shown
+
+        def per_value(zoom):
+            key, cases = self._variant_images(
+                fields, combos, lambda combo: ["literal", at(arrays.get(combo, default), zoom)])
+            rest = ["literal", at(default, zoom)]
+            return ["match", key, *cases, rest] if cases else rest
+        expression = per_value(-1.0)
+        if not stops:
+            return expression, shown
+        expression = ["step", ["zoom"], expression]
+        for stop in stops:
+            expression += [stop, per_value(stop)]
+        return expression, shown
+
     def _dashes_per_width(self, symbol_layer, dasharray, source_layer: str,
                           min_zoom: float, max_zoom: float):
         """``line-dasharray`` of a custom dash pattern on a line with a
@@ -5931,8 +6119,16 @@ class QgisMapLibreStyleExporter:
         )
 
         if isinstance(symbol_layer, QgsSimpleLineSymbolLayer):
-            if _enum_int(symbol_layer.penStyle()) == 0:  # Qt.NoPen: draws nothing
-                return
+            dash_text, dash_field = self._dash_property(
+                symbol_layer, QgsSymbolLayer.Property.PropertyCustomDash)
+            style_text, style_field = self._dash_property(
+                symbol_layer, QgsSymbolLayer.Property.PropertyStrokeStyle)
+            if dash_text is not None or style_text is not None:  # the same for every feature
+                symbol_layer = self._styled_line(symbol_layer, dash_text, style_text)
+                if style_text is not None:
+                    dash_field = None  # the style replaces the pattern
+            if _enum_int(symbol_layer.penStyle()) == 0 and not (dash_field or style_field):
+                return  # Qt.NoPen: draws nothing
             layer_def["paint"].update({
                 "line-color": LinePropertyExtractor.get_line_color(symbol_layer),
                 "line-width": LinePropertyExtractor.get_line_width(symbol_layer),
@@ -5947,7 +6143,8 @@ class QgisMapLibreStyleExporter:
             if isinstance(offset, list) or (ex.is_number(offset) and offset != 0):
                 layer_def["paint"]["line-offset"] = offset
 
-            if self.profile.thin_hairlines and self._is_solid_hairline(symbol_layer):
+            if self.profile.thin_hairlines and self._is_solid_hairline(symbol_layer) \
+                    and not (dash_field or style_field):
                 # "Thin hairlines" (Publish window, Output): QGIS's hairline
                 # is one device pixel - two on a high-DPI screen at 1 px,
                 # and dense parcel lines run together like a fill. Thinner
@@ -5966,8 +6163,18 @@ class QgisMapLibreStyleExporter:
                 else hairline(PropertyExtractor.length(
                     symbol_layer.width(), symbol_layer.widthUnit(),
                     map_unit_scale=symbol_layer.widthMapUnitScale()))
-            dasharray = LinePropertyExtractor.get_line_dasharray(
-                symbol_layer, width_px, min_zoom, max_zoom)
+            if dash_field or style_field:
+                dasharray, shown = self._dashes_by_feature(
+                    symbol_layer, width_px, dash_field, style_field, source_layer_name,
+                    min_zoom, max_zoom)
+                if dasharray:
+                    layer_def["paint"]["line-dasharray"] = dasharray
+                if shown is not None:
+                    self._apply_feature_filter([layer_def], shown)
+                dasharray = None
+            else:
+                dasharray = LinePropertyExtractor.get_line_dasharray(
+                    symbol_layer, width_px, min_zoom, max_zoom)
             if dasharray:
                 layer_def["paint"]["line-dasharray"] = self._dashes_per_width(
                     symbol_layer, dasharray, source_layer_name, min_zoom, max_zoom)
@@ -8384,7 +8591,8 @@ def covered_fill_edges(layers: List[dict]) -> int:
         if not isinstance(width, (int, float)) or width < 0.95:
             continue
         if not _opaque_colour(line_paint.get("line-color", "#000000")) or \
-                line_paint.get("line-opacity", 1) != 1:
+                line_paint.get("line-opacity", 1) != 1 or \
+                line_paint.get("line-layer-opacity", 1) != 1:
             continue
         if any(line_paint.get(key) not in (None, 0, [0, 0]) for key in
                ("line-offset", "line-translate", "line-gap-width", "line-blur")) or \

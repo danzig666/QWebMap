@@ -39,12 +39,12 @@ labels MapLibre could not place; uses feature state). Labels keep
 
 | Resource | Version | SHA-256 |
 |---|---|---|
-| `resources/ml_viewer/maplibre-gl.mjs` | MapLibre GL JS 6.22.0 (ESM), patched and minified by `tools/maplibre/build.py` | `2e606a…991a` |
-| `resources/ml_viewer/maplibre-gl-worker.mjs` | 6.22.0, the same | `e576fd…f1b5` |
-| `resources/ml_viewer/maplibre-gl.css` | 6.22.0 | `6ab129…6cf2` |
+| `resources/ml_viewer/maplibre-gl.mjs` | MapLibre GL JS 6.23.1 (ESM), patched and minified by `tools/maplibre/build.py` | `f2f411…681a` |
+| `resources/ml_viewer/maplibre-gl-worker.mjs` | 6.23.1, the same | `64c1fd…b340` |
+| `resources/ml_viewer/maplibre-gl.css` | 6.23.1 | `f93fe1…5f08` |
 | `resources/ml_viewer/visible_labels.mjs` | fork 4.1.8 | `d73200…de768` |
 | `resources/ml_viewer/viewer.html` | fork 4.1.8 | `446d79…3445` |
-| Browser-test devDependencies | `@maplibre/maplibre-gl-style-spec` 27.2.0, `playwright-core` 1.56.1, Chromium 1194 | |
+| Browser-test devDependencies | `@maplibre/maplibre-gl-style-spec` 27.7.0, `playwright-core` 1.56.1, Chromium 1194 | |
 
 ## Test environment
 

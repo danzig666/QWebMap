@@ -2629,3 +2629,19 @@ Reimplemented, no code copied.
 * **Viewer:** `Basemap.set` reopens a missing archive, `StyleControl.ruleAvailableAt` / `imageAt`, a filter ignores
   fields a search record does not hold, `parsePseudoDict` returns null for plain text in braces. Tests:
   tests/browser/test_web_viewer_review.py.
+
+## 4.66.0 — whole-layer opacity, dashes from the data, MapLibre 6.23.1
+
+* **Layer opacity:** `_apply_layer_opacity` writes `fill-layer-opacity` / `line-layer-opacity` (one image per style
+  layer) instead of multiplying `*-opacity`; `_limit_whole_layer_opacity` goes back to feature by feature for the
+  QGIS layers with the most style layers beyond `MAX_WHOLE_OPACITY` (24) at a zoom. The viewer's sliders do the same
+  (`StyleControl.compositedAtOnce`). A fill and its outline are still two images (a little darker where they
+  overlap); the OpenLayers viewer keeps the multiplied opacity. Tests: test_browser_parity.py
+  (`test_layer_opacity_is_even_where_features_overlap`), test_end_to_end.py.
+* **Dashes from the data:** `_dashes_by_feature`: a `line-dasharray` match over the exported values (and widths, and
+  zoom steps), a filter for the pen style "no" (`has_outline`: also over a static "No pen"). QGIS draws a feature
+  whose value is NULL with the pen of the feature before it; here it takes the layer's own. Map-unit patterns from
+  the data are zoom steps, not materialized dashes. Tests: test_browser_parity.py (`*_from_the_data`).
+* **MapLibre 6.23.1:** buckets, symbol layout and line building are in the worker only since 6.23: patches 04, 06, 07,
+  09 now target it; 05 lets MapLibre resize the atlas texture; 11 follows its new texture settings. New patch 12: the
+  dash period of a feature was rounded to whole line widths (Uint16 attribute), its fraction goes along now.
