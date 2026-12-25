@@ -5924,29 +5924,38 @@ class QgisMapLibreStyleExporter:
 
     # Qt pen styles by QGIS's names (QgsSymbolLayerUtils::decodePenStyle:
     # any other text is a solid line).
+    _KEEP = object()  # not data-defined (None: data-defined, without a value)
     _PEN_STYLES = {"no": 0, "solid": 1, "dash": 2, "dot": 3, "dash dot": 4, "dash dot dot": 5}
 
     def _dash_property(self, symbol_layer, key):
-        """A data-defined pen style or dash pattern: its text (the same for
-        every feature), the generated field that carries it, or None."""
+        """A data-defined pen style or dash pattern: ``(text, None)`` when it
+        is the same for every feature (None: no value), ``(_KEEP, field)``
+        with the generated field that carries it, ``(_KEEP, None)`` when it
+        is not data-defined."""
         prop = symbol_layer.dataDefinedProperties().property(key)
         if not prop or not prop.isActive():
-            return None, None
-        value = PropertyExtractor.get_value_or_expression("", prop, "string")
-        if isinstance(value, str):
-            return value or None, None
+            return self._KEEP, None
         fields = sorted(c for c in QgsExpression(prop.asExpression()).referencedColumns()
                         if c.startswith(f"{_FIELD_PREFIX}_"))
-        return None, fields[0] if fields else None
+        if fields:
+            return self._KEEP, fields[0]
+        return PropertyExtractor.get_value_or_expression(None, prop, "string"), None
 
     @classmethod
-    def _styled_line(cls, symbol_layer, dash: Optional[str], style: Optional[str]):
-        """``symbol_layer`` with a data-defined dash pattern ("5;2") and pen
-        style as QGIS applies them (applyDataDefinedSymbology): the pattern
-        first, whether or not a custom one is switched on, then the style,
-        which replaces it. None keeps the layer's own."""
+    def _styled_line(cls, symbol_layer, dash: Any = _KEEP, style: Any = _KEEP):
+        """``symbol_layer`` with a data-defined dash pattern ("5;2") or pen
+        style as QGIS (3.44 and later; checked against its drawing) applies
+        them. The pattern is used whether or not a custom one is switched on
+        and over any pen style; the pen style replaces any pattern. No value
+        (None) is the layer's own setting of that same property: its custom
+        pattern even when switched off, its pen style without the pattern.
+        A pattern without lengths ("", "abc") draws nothing; an unknown pen
+        style is a solid line."""
         line = symbol_layer.clone()
-        if dash is not None:
+        if dash is None:
+            line.setUseCustomDashPattern(True)
+            line.setPenStyle(Qt.PenStyle.SolidLine)
+        elif dash is not cls._KEEP:
             vector = []
             for part in str(dash).split(";"):
                 try:
@@ -5957,9 +5966,10 @@ class QgisMapLibreStyleExporter:
             line.setUseCustomDashPattern(any(vector))
             if any(vector):
                 line.setCustomDashVector(vector)
-                line.setPenStyle(Qt.PenStyle.SolidLine)  # (dashes draw whatever the pen style)
-        if style is not None:
+            line.setPenStyle(Qt.PenStyle.SolidLine if any(vector) else Qt.PenStyle.NoPen)
+        if style is not cls._KEEP:
             line.setUseCustomDashPattern(False)
+        if style is not cls._KEEP and style is not None:
             line.setPenStyle(getattr(Qt.PenStyle, ("NoPen", "SolidLine", "DashLine", "DotLine",
                                                    "DashDotLine", "DashDotDotLine")
                                      [cls._PEN_STYLES.get(str(style), 1)]))
@@ -5978,8 +5988,11 @@ class QgisMapLibreStyleExporter:
         leaves out the features with the pen style "no"."""
         def dashes(line, width=width_px):
             return LinePropertyExtractor.get_line_dasharray(line, width, min_zoom, max_zoom)
-        no_pen = _enum_int(symbol_layer.penStyle()) == 0 and not symbol_layer.useCustomDashPattern()
-        static = None if no_pen else dashes(symbol_layer)
+        name = "dash" if dash_field else "style"
+        field = dash_field or style_field
+        unset = self._styled_line(symbol_layer, **{name: None})  # a feature without a value
+        no_pen = _enum_int(unset.penStyle()) == 0
+        static = None if no_pen else dashes(unset)
         unlisted = static, (["==", 1, 0] if no_pen else None)
         props = symbol_layer.dataDefinedProperties()
         width_prop = props.property(QgsSymbolLayer.Property.PropertyStrokeWidth)
@@ -5990,7 +6003,7 @@ class QgisMapLibreStyleExporter:
             width_field = next(iter(sorted(
                 c for c in QgsExpression(width_prop.asExpression()).referencedColumns()
                 if c.startswith(f"{_FIELD_PREFIX}_"))), None)
-        fields = [f for f in (dash_field, style_field, width_field) if f]
+        fields = [f for f in (field, width_field) if f]
         # (The OpenLayers viewer reads no attribute for dashes.)
         combos = self._distinct_values(source_layer, fields) \
             if getattr(self, "viewer", 0) == 0 else None
@@ -6009,9 +6022,8 @@ class QgisMapLibreStyleExporter:
         arrays, hidden = {}, []
         for combo in combos:
             row = dict(zip(fields, combo))
-            style = row.get(style_field) if style_field else None
-            line = self._styled_line(symbol_layer, row.get(dash_field) if dash_field else None, style)
-            if _enum_int(line.penStyle()) == 0 and not line.useCustomDashPattern():
+            line = self._styled_line(symbol_layer, **{name: row.get(field)})
+            if _enum_int(line.penStyle()) == 0:
                 hidden.append(combo)
                 continue
             width = width_px
@@ -6123,10 +6135,10 @@ class QgisMapLibreStyleExporter:
                 symbol_layer, QgsSymbolLayer.Property.PropertyCustomDash)
             style_text, style_field = self._dash_property(
                 symbol_layer, QgsSymbolLayer.Property.PropertyStrokeStyle)
-            if dash_text is not None or style_text is not None:  # the same for every feature
+            if style_field or style_text is not self._KEEP:
+                dash_text, dash_field = self._KEEP, None  # the style replaces the pattern
+            if dash_text is not self._KEEP or style_text is not self._KEEP:  # the same for every feature
                 symbol_layer = self._styled_line(symbol_layer, dash_text, style_text)
-                if style_text is not None:
-                    dash_field = None  # the style replaces the pattern
             if _enum_int(symbol_layer.penStyle()) == 0 and not (dash_field or style_field):
                 return  # Qt.NoPen: draws nothing
             layer_def["paint"].update({
