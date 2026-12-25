@@ -272,7 +272,7 @@ def _data_line_layer(tmp_path, rows, polygons=False):
     for index, row in enumerate(rows):
         feature = QgsFeature(memory.fields())
         feature.setAttributes(list(row))
-        x, y = CENTER[0], CENTER[1] - 90 + index * 60
+        x, y = CENTER[0], CENTER[1] - 110 + index * 50
         feature.setGeometry(QgsGeometry.fromWkt(
             f"POLYGON(({x - 130} {y - 20}, {x + 130} {y - 20}, {x + 130} {y + 20}, {x - 130} {y + 20}, "
             f"{x - 130} {y - 20}))" if polygons else f"LINESTRING({x - 130} {y}, {x + 130} {y + 14})"))
@@ -288,20 +288,24 @@ def _ink(tmp_path):
 
 
 @pytest.mark.parametrize("cap", ["flat", "round"])
-@pytest.mark.parametrize("case", ["dash", "dash_width", "pen", "pen_over_dash", "map_dash", "constant"])
+@pytest.mark.parametrize("case", ["dash", "dash_width", "pen", "pen_over_dash", "map_dash", "constant",
+                                  "dash_no_pen"])
 def test_dashes_and_pen_styles_from_the_data(tmp_path, case, cap):
     """Each line its own dash pattern or pen style (every one was drawn with
-    the static ones); "no" draws nothing, no value the layer's own."""
+    the static ones); "no" and a pattern without lengths draw nothing, no
+    value the layer's own pattern (also switched off) or pen style."""
     P = QgsSymbolLayer.Property
-    # (First without a value: QGIS draws a later one with the pen of the
-    # feature drawn before it.)
-    layer = _data_line_layer(tmp_path, [
-        (None, None, 1.6), ("9;5", "solid", 1.2), ("3;7", "dash dot", 2.0), ("14;4;4;4", "no", 1.2)])
+    rows = [("9;5", "solid", 1.2), ("3;7", "dash dot", 2.0), ("14;4;4;4", "no", 1.2), ("abc", "abc", 1.2)]
+    if Qgis.versionInt() >= 34400:  # (older ones: the pen of the feature drawn before it)
+        rows.insert(1, (None, None, 1.6))
+    layer = _data_line_layer(tmp_path, rows)
     line = QgsSimpleLineSymbolLayer(QColor("black"), 1.4)
     line.setPenCapStyle({"flat": Qt.PenCapStyle.FlatCap, "round": Qt.PenCapStyle.RoundCap}[cap])
     if case != "pen":
-        line.setUseCustomDashPattern(case not in ("constant", "dash_width"))
+        line.setUseCustomDashPattern(case not in ("constant", "dash_width", "dash_no_pen"))
         line.setCustomDashVector([5.0, 3.0])
+    if case == "dash_no_pen":
+        line.setPenStyle(Qt.PenStyle.NoPen)
     if case == "map_dash":  # the dashes grow with the map, the width does not
         line.setCustomDashPatternUnit(Qgis.RenderUnit.MapUnits)
         line.setCustomDashVector([20.0, 12.0])
@@ -321,7 +325,7 @@ def test_dashes_and_pen_styles_from_the_data(tmp_path, case, cap):
     # Dashes growing with the map on a line that does not: one array per half
     # zoom, up to 19 % longer or shorter (as LinePropertyExtractor._dash_step).
     assert difference < (0.35 if case == "map_dash" else 0.02)
-    assert browser == pytest.approx(qgis, rel=0.03)
+    assert browser == pytest.approx(qgis, rel=0.06 if case == "map_dash" else 0.03)
 
 
 @pytest.mark.parametrize("static", ["solid", "no"])

@@ -2639,8 +2639,9 @@ Reimplemented, no code copied.
   overlap); the OpenLayers viewer keeps the multiplied opacity. Tests: test_browser_parity.py
   (`test_layer_opacity_is_even_where_features_overlap`), test_end_to_end.py.
 * **Dashes from the data:** `_dashes_by_feature`: a `line-dasharray` match over the exported values (and widths, and
-  zoom steps), a filter for the pen style "no" (`has_outline`: also over a static "No pen"). QGIS draws a feature
-  whose value is NULL with the pen of the feature before it; here it takes the layer's own. Map-unit patterns from
+  zoom steps), a filter for the pen style "no" (`has_outline`: also over a static "No pen"). As QGIS 3.44
+  and later: no value is the layer's own pattern (even switched off) or pen style, a pattern without lengths draws
+  nothing, a pen style replaces any pattern (`_styled_line`). QGIS 3.34 drew a NULL with the pen before it. Map-unit patterns from
   the data are zoom steps, not materialized dashes. Tests: test_browser_parity.py (`*_from_the_data`).
 * **MapLibre 6.23.1:** buckets, symbol layout and line building are in the worker only since 6.23: patches 04, 06, 07,
   09 now target it; 05 lets MapLibre resize the atlas texture; 11 follows its new texture settings. New patch 12: the
